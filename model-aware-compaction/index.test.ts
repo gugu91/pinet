@@ -1350,6 +1350,46 @@ describe("fallback chain", () => {
     }
   });
 
+  it.each([true, false])(
+    'hands compaction to Pi\'s active model when an "active" entry is reached (hasUI=%s)',
+    async (hasUI) => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { ctx, compact, cleanup } = chainHarness(
+        ["test/primary", "active", "test/secondary"],
+        [modelFor("primary"), modelFor("secondary")],
+      );
+      ctx.hasUI = hasUI;
+      selectedCompact.mockRejectedValueOnce(new Error("primary down"));
+      try {
+        expect(await compact()).toBeUndefined();
+        expect(selectedCompact).toHaveBeenCalledTimes(1);
+        const calls = hasUI ? vi.mocked(ctx.ui.notify).mock.calls : error.mock.calls;
+        const messages = calls.map(([message]) => String(message)).join("\n");
+        expect(messages).toContain(
+          "fell back to the active model after test/primary: primary down",
+        );
+      } finally {
+        error.mockRestore();
+        cleanup();
+      }
+    },
+  );
+
+  it('sends nothing when "active" is the first entry', async () => {
+    const { ctx, compact, modelRegistry, cleanup } = chainHarness(
+      ["active", "test/primary"],
+      [modelFor("primary")],
+    );
+    try {
+      expect(await compact()).toBeUndefined();
+      expect(selectedCompact).not.toHaveBeenCalled();
+      expect(modelRegistry.getApiKeyAndHeaders).not.toHaveBeenCalled();
+      expect(ctx.ui.notify).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
   it("never advances on cancellation or on an unparseable entry", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {

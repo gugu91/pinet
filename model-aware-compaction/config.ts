@@ -32,6 +32,12 @@ export interface ModelAwareCompactionConfig {
 export const MAX_CHAIN_LENGTH = 3;
 
 /**
+ * Chain entry that hands compaction back to Pi, which summarizes with the session's
+ * active model under its own retry settings. Entries after it are never reached.
+ */
+export const ACTIVE_MODEL_ENTRY = "active";
+
+/**
  * Marker for a chain entry that was not a string in settings. It is matched
  * explicitly by the compaction hook (not by failing to parse), because a
  * stringified object such as `{"a/b":1}` would otherwise look like a selector.

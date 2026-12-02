@@ -15,7 +15,7 @@ import type {
   ProviderHeaders,
   ThinkingLevel,
 } from "@earendil-works/pi-ai/compat";
-import { isInvalidChainEntry, loadConfig } from "./config.js";
+import { ACTIVE_MODEL_ENTRY, isInvalidChainEntry, loadConfig } from "./config.js";
 import {
   chainForModel,
   compactionInputError,
@@ -259,6 +259,15 @@ export default function modelAwareCompaction(pi: ExtensionAPI) {
       const failures: string[] = [];
       for (const selectorText of chain) {
         if (event.signal.aborted) return { cancel: true };
+        if (selectorText === ACTIVE_MODEL_ENTRY) {
+          // Returning nothing lets Pi compact with the session's active model.
+          if (failures.length > 0) {
+            const report = `fell back to the active model after ${failures.join("; ")}`;
+            if (!ctx.hasUI) console.error(`${LOG_PREFIX} ${report}`);
+            if (ctx.hasUI) ctx.ui.notify(`Compaction ${report}`, "info");
+          }
+          return;
+        }
         const attempt = await attemptSelectedCompaction({
           ctx,
           selectorText,
@@ -494,6 +503,8 @@ export default function modelAwareCompaction(pi: ExtensionAPI) {
         : chainForModel(config.rules, key, config.compactionModels);
       const entries = await Promise.all(
         chain.map(async (selector) => {
+          if (selector === ACTIVE_MODEL_ENTRY)
+            return `  - ${selector}: Pi's own compaction with the session's active model`;
           const parsed = isInvalidChainEntry(selector)
             ? null
             : parseCompactionSelector(selector, (provider, modelId) =>
