@@ -197,6 +197,16 @@ Make Pinet respond only when mentioned in specific channels:
 
 This is separate from `allowedUsers`. Authorization decides who can use Pinet. The guard decides when a mention is needed.
 
+### Show each agent under its own name
+
+By default every agent posts as the Pinet app. To show each agent's name and emoji on its posts and on Slack's "is working" status, add the `chat:write.customize` scope to the app, reinstall it, and set:
+
+```json
+{ "slack-bridge": { "agentDisplayIdentity": true } }
+```
+
+Pinet's generated agent emoji become the message icon. Any other emoji goes in front of the name, and the app icon stays. In broker mode the broker's setting applies to every agent's posts. Slack marks customised posts as `bot_message`, which Pinet already ignores as input.
+
 ### All configuration options
 
 ```json
@@ -240,21 +250,22 @@ This is separate from `allowedUsers`. Authorization decides who can use Pinet. T
 }
 ```
 
-| Setting                  | Description                                            | Default              |
-| ------------------------ | ------------------------------------------------------ | -------------------- |
-| `botToken`               | Bot User OAuth Token (required)                        | none                 |
-| `appToken`               | App-Level Token for Socket Mode (required)             | none                 |
-| `runtimeMode`            | How Pinet runs (`off`, `single`, `broker`, `follower`) | `off`                |
-| `allowedUsers`           | Slack user IDs who can use Pinet                       | none                 |
-| `allowAllWorkspaceUsers` | Allow all workspace members                            | `false`              |
-| `defaultChannel`         | Where to post updates                                  | none                 |
-| `logChannel`             | Where to post logs                                     | none                 |
-| `logLevel`               | What to log (`errors`, `actions`, `verbose`)           | `actions`            |
-| `autoConnect`            | Start as a single instance when `runtimeMode` is unset | `false`              |
-| `autoFollow`             | Start as follower if broker exists                     | `false`              |
-| `ralphLoopIntervalMs`    | How often to check for stalls (milliseconds)           | `300000` (5 minutes) |
-| `meshSecret`             | Shared secret for mesh auth                            | none                 |
-| `meshSecretPath`         | File containing shared secret                          | none                 |
+| Setting                  | Description                                                           | Default              |
+| ------------------------ | --------------------------------------------------------------------- | -------------------- |
+| `botToken`               | Bot User OAuth Token (required)                                       | none                 |
+| `appToken`               | App-Level Token for Socket Mode (required)                            | none                 |
+| `runtimeMode`            | How Pinet runs (`off`, `single`, `broker`, `follower`)                | `off`                |
+| `allowedUsers`           | Slack user IDs who can use Pinet                                      | none                 |
+| `allowAllWorkspaceUsers` | Allow all workspace members                                           | `false`              |
+| `defaultChannel`         | Where to post updates                                                 | none                 |
+| `logChannel`             | Where to post logs                                                    | none                 |
+| `logLevel`               | What to log (`errors`, `actions`, `verbose`)                          | `actions`            |
+| `autoConnect`            | Start as a single instance when `runtimeMode` is unset                | `false`              |
+| `autoFollow`             | Start as follower if broker exists                                    | `false`              |
+| `ralphLoopIntervalMs`    | How often to check for stalls (milliseconds)                          | `300000` (5 minutes) |
+| `meshSecret`             | Shared secret for mesh auth                                           | none                 |
+| `meshSecretPath`         | File containing shared secret                                         | none                 |
+| `agentDisplayIdentity`   | Post under each agent's name and emoji (needs `chat:write.customize`) | `false`              |
 
 ## Using Pinet
 

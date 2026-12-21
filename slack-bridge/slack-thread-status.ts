@@ -1,5 +1,5 @@
 import { reportDiagnostic } from "@pinet/transport-core/diagnostics";
-import type { SlackCall } from "./slack-access.js";
+import type { SlackAgentIdentity, SlackCall } from "./slack-access.js";
 import { isCodeChannelThreadKey } from "./slack-code-channels.js";
 
 // Slack ends a `processing` agent session after one hour; progress updates
@@ -15,6 +15,8 @@ export interface SlackThreadStatusInput {
   channelId: string;
   threadTs: string;
   status: string;
+  /** Session name and icon; Slack keeps them across later status changes. */
+  identity?: SlackAgentIdentity;
 }
 
 /**
@@ -32,6 +34,7 @@ export async function setSlackThreadStatus(input: SlackThreadStatusInput): Promi
       ? {}
       : { thread_ts: input.threadTs }),
     status: input.status.length > 0 ? "processing" : "active",
+    ...input.identity,
   });
 }
 
@@ -39,6 +42,8 @@ export interface SlackThreadStatusManagerDeps {
   slack: SlackCall;
   getBotToken: () => string;
   formatError: (error: unknown) => string;
+  /** Per-agent session name and icon, when per-agent identity is on (#1102). */
+  getIdentity?: () => SlackAgentIdentity | undefined;
   now?: () => number;
   maxActiveThreads?: number;
 }
@@ -128,6 +133,8 @@ export class SlackThreadStatusManager {
     status: string,
     options: { throwOnError?: boolean } = {},
   ): Promise<void> {
+    // Slack keeps the override across status changes, so only begin sends it.
+    const identity = status ? this.deps.getIdentity?.() : undefined;
     try {
       await setSlackThreadStatus({
         slack: this.deps.slack,
@@ -135,6 +142,7 @@ export class SlackThreadStatusManager {
         channelId,
         threadTs,
         status,
+        ...(identity ? { identity } : {}),
       });
     } catch (error) {
       if (options.throwOnError) throw error;

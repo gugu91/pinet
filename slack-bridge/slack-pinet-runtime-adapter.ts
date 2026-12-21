@@ -142,6 +142,7 @@ export function createSlackPinetRuntimeAdapterFactory(
       allowAllWorkspaceUsers: deps.shouldAllowAllWorkspaceUsers(),
       ingressGuard: settings.ingressGuard,
       suggestedPrompts: settings.suggestedPrompts,
+      agentDisplayIdentity: settings.agentDisplayIdentity === true,
       reactionCommands: settings.reactionCommands as ReactionCommandSettings | undefined,
       isKnownThread: (threadTs: string) =>
         shouldRouteKnownSlackThread(broker.db.getThread(threadTs)),

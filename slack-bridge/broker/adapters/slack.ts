@@ -2,6 +2,7 @@ import os from "node:os";
 
 import {
   addSlackReaction,
+  buildSlackAgentIdentity,
   buildSlackThreadRuntimeScope,
   classifyMessage,
   extractAppContext,
@@ -80,6 +81,8 @@ export interface SlackAdapterConfig {
   allowAllWorkspaceUsers?: boolean;
   ingressGuard?: SlackIngressGuardSettings;
   suggestedPrompts?: { title: string; message: string }[];
+  /** Post under each agent's emoji and name (needs chat:write.customize) (#1102). */
+  agentDisplayIdentity?: boolean;
   reactionCommands?: ReactionCommandSettings;
   /** Check whether a thread_ts belongs to a known thread in the broker DB. */
   isKnownThread?: (threadTs: string) => boolean;
@@ -290,6 +293,9 @@ export class SlackAdapter implements MessageAdapter {
       text: renderedText,
       ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}),
       ...(slackBlocks ? { blocks: slackBlocks } : {}),
+      ...(this.config.agentDisplayIdentity && msg.agentName
+        ? buildSlackAgentIdentity(msg.agentName, msg.agentEmoji)
+        : {}),
     };
     const scope = msg.scope ?? this.resolveScopeForThread(msg.threadId, msg.channel);
 
