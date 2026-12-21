@@ -22,6 +22,10 @@ features:
   assistant_view:
     assistant_description: Pi coding agent
     suggested_prompts: []
+  # Slack Code channels (#1102). Socket Mode delivers agent slash commands, so
+  # no slash_command_url is needed.
+  code_channels:
+    enabled: true
 oauth_config:
   scopes:
     bot:
@@ -47,6 +51,7 @@ oauth_config:
       - canvases:write
       - pins:read
       - pins:write
+      - code_channels:manage
   pkce_enabled: false
 settings:
   event_subscriptions:
@@ -59,6 +64,7 @@ settings:
       - message.channels
       - message.groups
       - message.im
+      - agent_session_stopped
   interactivity:
     is_enabled: true
   org_deploy_enabled: false

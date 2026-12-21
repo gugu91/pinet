@@ -319,6 +319,7 @@ describe("registerSlackTools", () => {
       "export",
       "create_channel",
       "project_create",
+      "code_channel",
       "post_channel",
       "delete",
       "pin",
@@ -2284,6 +2285,127 @@ describe("registerSlackTools", () => {
         channel: "proj-alpha",
       }),
     ).rejects.toThrow("Canvas F_CANVAS_1 is no longer available.");
+  });
+
+  // ─── slack code_channel (#1102) ───────────────────────
+
+  it("opens a code channel from the current thread and claims it as this agent's session", async () => {
+    const { slack, tools, noteThreadReply, setResolveThreadChannel } = setup();
+    setResolveThreadChannel(async (threadTs) => (threadTs === "111.222" ? "C_ORIGIN" : null));
+    const originalSlack = slack.getMockImplementation()!;
+    slack.mockImplementation(async (method, token, body) =>
+      method === "agents.conversations.create"
+        ? ({ ok: true, channel_id: "C_CODE" } as SlackResult)
+        : originalSlack(method, token, body),
+    );
+
+    const result = await tools.get("slack_code_channel")!.execute("tool-code-1", {
+      op: "create",
+      thread_ts: "111.222",
+      session_id: "ses_1",
+    });
+
+    expect(slack).toHaveBeenCalledWith("agents.conversations.create", "xoxb-initial", {
+      session_id: "ses_1",
+      origin_channel_id: "C_ORIGIN",
+      origin_message_ts: "111.222",
+    });
+    expect(noteThreadReply).toHaveBeenCalledWith("C_CODE", "C_CODE");
+    expect((result as { details: Record<string, string> }).details).toMatchObject({
+      channel_id: "C_CODE",
+      thread_ts: "C_CODE",
+    });
+  });
+
+  it("reads a code channel canvas with its comment threads", async () => {
+    const { slack, tools } = setup();
+    const originalSlack = slack.getMockImplementation()!;
+    slack.mockImplementation(async (method, token, body) =>
+      method === "agents.conversations.getCanvas"
+        ? ({
+            ok: true,
+            canvas_id: "F1",
+            content: "# Plan",
+            comments: [{ id: "An1", user_id: "U1", text: "Later?", quoted_text: "Step 1" }],
+          } as SlackResult)
+        : originalSlack(method, token, body),
+    );
+
+    const result = await tools.get("slack_code_channel")!.execute("tool-code-canvas", {
+      op: "canvas_read",
+      channel: "C_CODE",
+      canvas_id: "F1",
+    });
+
+    expect(slack).toHaveBeenCalledWith("agents.conversations.getCanvas", "xoxb-initial", {
+      channel: "C_CODE",
+      canvas_id: "F1",
+    });
+    const text = (result as { content: Array<{ text: string }> }).content[0].text;
+    expect(text).toContain("# Plan");
+    expect(text).toContain('U1 on "Step 1": Later?');
+  });
+
+  it("posts code channel replies top-level in single-player mode", async () => {
+    const { slack, tools, setResolveThreadChannel, setPinetDeliveryEnabled } = setup();
+    setResolveThreadChannel(async () => "C_CODE");
+    setPinetDeliveryEnabled(false);
+
+    await tools.get("slack_send")!.execute("tool-code-2", { thread_ts: "C_CODE", text: "done" });
+
+    const post = slack.mock.calls.find(([method]) => method === "chat.postMessage");
+    expect(post?.[2]).toMatchObject({ channel: "C_CODE", text: "done" });
+    expect(post?.[2]).not.toHaveProperty("thread_ts");
+  });
+
+  it("never sends a code channel key to Slack as a thread_ts", async () => {
+    const { slack, tools, setResolveThreadChannel } = setup();
+    setResolveThreadChannel(async () => "C_CODE");
+
+    await tools.get("slack_schedule")!.execute("tool-code-sched", {
+      thread_ts: "C_CODE",
+      text: "nudge",
+      delay: "10m",
+    });
+    const scheduled = slack.mock.calls.find(([method]) => method === "chat.scheduleMessage");
+    expect(scheduled?.[2]).toMatchObject({ channel: "C_CODE" });
+    expect(scheduled?.[2]).not.toHaveProperty("thread_ts");
+
+    await expect(
+      tools.get("slack_react")!.execute("tool-code-react", { thread_ts: "C_CODE", emoji: "eyes" }),
+    ).rejects.toThrow(/timestamp/);
+    await expect(
+      tools.get("slack_export")!.execute("tool-code-export", { thread_ts: "C_CODE" }),
+    ).rejects.toThrow(/read_channel/);
+  });
+
+  it("reads a code channel session from channel history in chronological order", async () => {
+    const { slack, tools, setResolveThreadChannel } = setup();
+    setResolveThreadChannel(async () => "C_CODE");
+    const originalSlack = slack.getMockImplementation()!;
+    slack.mockImplementation(async (method, token, body) =>
+      method === "conversations.history"
+        ? ({
+            ok: true,
+            messages: [
+              { ts: "2.0", user: "U1", text: "second" },
+              { ts: "1.0", user: "U1", text: "first" },
+            ],
+          } as SlackResult)
+        : originalSlack(method, token, body),
+    );
+
+    const result = await tools.get("slack_read")!.execute("tool-code-3", {
+      thread_ts: "C_CODE",
+      full: true,
+    });
+
+    expect(slack).toHaveBeenCalledWith("conversations.history", "xoxb-initial", {
+      channel: "C_CODE",
+      limit: 20,
+    });
+    const text = (result as { content: Array<{ text: string }> }).content[0].text;
+    expect(text.indexOf("first")).toBeLessThan(text.indexOf("second"));
   });
 
   // ─── slack_project_create ─────────────────────────────

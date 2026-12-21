@@ -1650,6 +1650,70 @@ describe("broker integration — client ↔ server ↔ DB", () => {
     expect(thread?.ownerAgent).toBe("legit-owner");
   });
 
+  it("refuses cross-owner top-level posts and session calls in a code channel (#1102)", async () => {
+    client.close();
+    await server.stop();
+
+    const invokeCapability = vi.fn(async () => ({ result: { ok: true } }));
+    server = new BrokerSocketServer(db, { type: "tcp", host: "127.0.0.1", port: 0 });
+    server.setOutboundMessageAdapters([
+      { name: "slack", send: async () => undefined, invokeCapability },
+    ]);
+    await server.start();
+    const info = server.getConnectInfo();
+    if (info.type !== "tcp") throw new Error("Expected TCP");
+
+    // A code channel session is a thread keyed by its channel ID.
+    db.registerAgent("code-owner", "Code Owner", "🛡️", process.pid);
+    db.createThread({
+      threadId: "C-CODE",
+      source: "slack",
+      channel: "C-CODE",
+      ownerAgent: "code-owner",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    client = new BrokerClient({ host: info.host, port: info.port });
+    await client.connect();
+    await client.register("would-be-hijacker", "🥷");
+
+    await expect(
+      client.slackProxy("chat.postMessage", { channel: "C-CODE", text: "top-level hijack" }),
+    ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.archive", { channel_id: "C-CODE" }),
+    ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.setCanvasContent", {
+        channel: "C-CODE",
+        canvas_id: "F1",
+        content: "# hijack",
+      }),
+    ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.setCanvasContent", {
+        channel: "C-CODE",
+        channel_id: "C-DECOY",
+        canvas_id: "F1",
+        content: "# hijack",
+      }),
+    ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.setCanvasContent", {
+        channel: "C-CODE",
+        thread_ts: "1.1",
+        canvas_id: "F1",
+        content: "# hijack",
+      }),
+    ).rejects.toThrow(/owned by another agent/i);
+    expect(invokeCapability).not.toHaveBeenCalled();
+
+    // Ordinary channels without a session owner are unaffected.
+    await client.slackProxy("chat.postMessage", { channel: "C-PLAIN", text: "hello" });
+    expect(invokeCapability).toHaveBeenCalledTimes(1);
+  });
+
   it("allows slackProxy chat.postMessage when caller is the current thread owner (#855)", async () => {
     client.close();
     await server.stop();

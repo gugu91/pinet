@@ -50,6 +50,19 @@ import {
   RPC_AGENT_WAKE_FENCE_REJECTED,
 } from "./types.js";
 
+/** Slack methods that act on a code channel session keyed by `channel_id` (#1102). */
+const CODE_CHANNEL_SESSION_METHODS = new Set([
+  "agents.sessions.setStatus",
+  "agents.sessions.rename",
+  "agents.conversations.archive",
+  "agents.conversations.setProperties",
+  "agents.conversations.setView",
+  "agents.conversations.removeView",
+  "agents.conversations.setCommands",
+  "agents.conversations.setCanvasContent",
+  "agents.conversations.getCanvas",
+]);
+
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 export const DEFAULT_PRUNE_INTERVAL_MS = 5_000;
 export const DEFAULT_AUTH_TIMEOUT_MS = 2_000;
@@ -1973,7 +1986,7 @@ export class BrokerSocketServer {
     if (capability !== "api.call") return null;
     const method =
       typeof capabilityParams.method === "string" ? capabilityParams.method.trim() : "";
-    if (method !== "chat.postMessage") return null;
+    if (method !== "chat.postMessage" && !CODE_CHANNEL_SESSION_METHODS.has(method)) return null;
     const inner =
       capabilityParams.params &&
       typeof capabilityParams.params === "object" &&
@@ -1981,7 +1994,24 @@ export class BrokerSocketServer {
         ? (capabilityParams.params as Record<string, unknown>)
         : {};
     const threadTs = typeof inner.thread_ts === "string" ? inner.thread_ts.trim() : "";
-    if (!threadTs) return null;
+    if (!threadTs || method !== "chat.postMessage") {
+      // #1102: a code channel session is keyed by its channel ID. Its messages
+      // carry no thread_ts, and session/view/canvas calls are checked whether or
+      // not they pass one. Methods name the channel `channel_id` or `channel`
+      // (getCanvas/setCanvasContent), so every supplied field must pass.
+      const channelKeys = (
+        method === "chat.postMessage" ? [inner.channel] : [inner.channel_id, inner.channel]
+      )
+        .map((field) => (typeof field === "string" ? field.trim() : ""))
+        .filter((key) => key.length > 0);
+      for (const channelKey of channelKeys) {
+        const owner = this.db.getThread(channelKey)?.ownerAgent;
+        if (owner && owner !== callerAgentId) {
+          return `Slack code channel ${channelKey} is owned by another agent; refusing cross-owner ${method}`;
+        }
+      }
+      return null;
+    }
 
     // Defense in depth (#855): even if a future call path forgot the
     // registration guard on the handler, refuse threaded chat.postMessage

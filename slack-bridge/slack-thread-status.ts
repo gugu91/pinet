@@ -1,5 +1,6 @@
 import { reportDiagnostic } from "@pinet/transport-core/diagnostics";
 import type { SlackCall } from "./slack-access.js";
+import { isCodeChannelThreadKey } from "./slack-code-channels.js";
 
 export const SLACK_THREAD_STATUS_HEARTBEAT_MS = 90_000;
 
@@ -35,6 +36,14 @@ export interface SlackThreadStatusInput {
 }
 
 export async function setSlackThreadStatus(input: SlackThreadStatusInput): Promise<void> {
+  if (isCodeChannelThreadKey(input.channelId, input.threadTs)) {
+    // A code channel is one session: no thread_ts and no custom status copy.
+    await input.slack("agents.sessions.setStatus", input.token, {
+      channel_id: input.channelId,
+      status: input.status.length > 0 ? "processing" : "active",
+    });
+    return;
+  }
   await input.slack("assistant.threads.setStatus", input.token, {
     channel_id: input.channelId,
     thread_ts: input.threadTs,

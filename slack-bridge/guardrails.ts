@@ -41,6 +41,7 @@ export const WRITE_TOOLS = new Set([
   "memory_init",
   "slack:create_channel",
   "slack:project_create",
+  "slack:code_channel",
   "slack:post_channel",
   "slack:delete",
   "slack:upload",

@@ -44,6 +44,14 @@ import {
   SlackThreadStatusManager,
 } from "../../slack-thread-status.js";
 import { renderMarkdownForSlackMrkdwn } from "../../slack-markdown.js";
+import {
+  agentSessionStoppedThreadKey,
+  isCodeChannelThreadKey,
+  resolveCodeChannelAdoption,
+  resolveSlackReplyThreadTs,
+  type AgentSessionStoppedEvent,
+  type SlackConversationInfoDto,
+} from "../../slack-code-channels.js";
 import { performSlackUploads, prepareSlackUpload } from "../../slack-upload.js";
 import type {
   AdapterCapabilityRequest,
@@ -134,6 +142,10 @@ export class SlackAdapter implements MessageAdapter {
   private readonly reactionCommands: Map<string, { action: string; prompt: string }>;
 
   private readonly threads: TtlCache<string, SlackThreadInfo>;
+  private readonly codeChannelAdoption = new TtlCache<string, boolean>({
+    maxSize: 1000,
+    ttlMs: 10 * 60 * 1000, // agent-default (not a user rule): 2026-12-21
+  });
   private readonly userNames = new TtlCache<string, string>({
     maxSize: 2000,
     ttlMs: 60 * 60 * 1000,
@@ -190,6 +202,7 @@ export class SlackAdapter implements MessageAdapter {
       onThreadContextChanged: (event) => this.onContextChanged(event),
       onMessage: (event) => this.onMessage(event),
       onReactionAdded: (event) => this.onReactionAdded(event),
+      onAgentSessionStopped: (event) => this.onAgentSessionStopped(event),
       onMemberJoinedChannel: (event) => this.onMemberJoined(event),
       onAppHomeOpened: (event) => this.onAppHomeOpened(event),
       onInteractive: (event) => this.emitInteractiveInbound(event),
@@ -257,10 +270,11 @@ export class SlackAdapter implements MessageAdapter {
     const renderedText = renderMarkdownForSlackMrkdwn(
       msg.content?.markdown ?? msg.content?.text ?? msg.text,
     );
+    const replyThreadTs = resolveSlackReplyThreadTs(msg.channel, msg.threadId);
     const body: Record<string, unknown> = {
       channel: msg.channel,
       text: renderedText,
-      thread_ts: msg.threadId,
+      ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}),
       ...(slackBlocks ? { blocks: slackBlocks } : {}),
     };
     const scope = msg.scope ?? this.resolveScopeForThread(msg.threadId, msg.channel);
@@ -301,7 +315,7 @@ export class SlackAdapter implements MessageAdapter {
       await performSlackUploads({
         uploads,
         channelId: msg.channel,
-        threadTs: msg.threadId,
+        ...(replyThreadTs ? { threadTs: replyThreadTs } : {}),
         initialComment: renderedText,
         slack: this.callSlack.bind(this),
         token: this.config.botToken,
@@ -634,6 +648,48 @@ export class SlackAdapter implements MessageAdapter {
     }
   }
 
+  /**
+   * Slack's native stop button (#1102): interrupt the owning agent's turn and
+   * take the session out of `processing`, including stopping the status
+   * heartbeat that would otherwise re-assert it.
+   */
+  private async onAgentSessionStopped(event: AgentSessionStoppedEvent): Promise<void> {
+    if (this.shuttingDown) return;
+    if (!isSlackUserAllowed(this.allowlist, event.userId)) return;
+
+    const threadKey = agentSessionStoppedThreadKey(event);
+    if (
+      !this.isReactionThreadAuthorized(threadKey, event.channel, this.getCachedThread(threadKey))
+    ) {
+      return;
+    }
+
+    await this.threadStatuses.clear(event.channel, threadKey);
+    const userName = await this.resolveUser(event.userId);
+    if (this.shuttingDown) return;
+
+    const existingThread = this.getThread(threadKey);
+    this.inboundHandler?.({
+      source: "slack",
+      threadId: threadKey,
+      channel: event.channel,
+      userId: event.userId,
+      userName,
+      text: buildPinetControlMessage("interrupt"),
+      timestamp: event.eventTs,
+      metadata: {
+        ...buildPinetControlMetadata("interrupt"),
+        kind: "pinet_control",
+        command: "interrupt",
+        slackAgentSessionStopped: true,
+      },
+      scope: buildSlackThreadRuntimeScope({
+        channelId: event.channel,
+        context: existingThread?.context,
+      }),
+    });
+  }
+
   private getCachedThread(threadTs: string): SlackThreadInfo | undefined {
     const cached = this.threads.get(threadTs);
     if (cached) {
@@ -689,6 +745,8 @@ export class SlackAdapter implements MessageAdapter {
     if (!config?.enabled || input.isDM || typeof input.evt.thread_ts !== "string") {
       return false;
     }
+    // Code channels are agent sessions where Slack expects replies without mentions.
+    if (isCodeChannelThreadKey(input.channel, input.threadTs)) return false;
 
     if (!this.isPinetOwnedThreadForIngressGuard(input.threadTs, input.channel)) {
       return false;
@@ -789,12 +847,27 @@ export class SlackAdapter implements MessageAdapter {
     );
     if (!classified.relevant) return;
 
-    const { threadTs, channel, userId, text, isDM, isChannelMention, messageTs, metadata } =
-      classified;
+    const { channel, userId, text, isDM, isChannelMention, messageTs, metadata } = classified;
 
     // Check the allowlist before recording any thread state so unauthorized
     // traffic can never mint known-thread/affinity side effects (#812).
     if (!isSlackUserAllowed(this.allowlist, userId)) return;
+
+    // A mention inside a code channel Pinet did not create starts a channel session (#1102).
+    const threadTs =
+      isChannelMention &&
+      (await resolveCodeChannelAdoption({
+        channel,
+        botUserId: this.botUserId,
+        cache: this.codeChannelAdoption,
+        lookup: async (channelId) =>
+          (await this.callSlack("conversations.info", this.config.botToken, {
+            channel: channelId,
+          })) as SlackConversationInfoDto,
+      }))
+        ? channel
+        : classified.threadTs;
+    if (this.shuttingDown) return;
 
     if (
       isDM &&

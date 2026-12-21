@@ -55,10 +55,50 @@ should use the colon form.
 - People/timing: `presence`
 - Durable channel affordances: `pin`, `bookmark`
 - Channel/project setup: `create_channel`, `project_create`
+- Slack Code channel sessions: `code_channel` (see below)
 - Canvases: `canvas_comments_read`, `canvas_create`, `canvas_update`
 - Modals: `modal_open`, `modal_push`, `modal_update`
 - Guardrail approvals: `confirm_action`
 - Destructive cleanup: `delete`
+
+## Slack Code channels
+
+A Slack Code channel is a dedicated channel that is one agent session, with a
+session status, a context bar above the composer and view tabs (diff, PR,
+canvas, HTML, Block Kit, list). It needs the app's `features.code_channels`
+manifest flag and `code_channels:manage` scope.
+
+Open one when work will take several turns: changing code, running builds or
+tests, opening a PR, or iterating with the requester. Reply in place when one
+message answers the request. Do not open a second channel from inside one.
+
+1. `code_channel` `op=create` with the current `thread_ts` (and optionally
+   `name`, `session_id`). Slack invites the thread author and posts a card in
+   the origin thread. The result's `channel_id` is now your session key.
+2. Messages in the channel arrive with `thread_ts=<channel ID>`, mention or
+   not. Reply with `slack_send` `thread_ts=<channel ID>`; it posts top-level.
+   Pinet shows `processing` while you work and `active` after you reply.
+3. Keep it current: `op=context` with `items` (≤5: repo, branch…) and
+   `pr_status`; `op=view` with `view={type:"pull_request",view_key,pr_url}`
+   once a draft PR exists, or `view={type:"diff",content,base_branch,head_branch}`
+   before then. Use `op=status status=suspended` when you are waiting on a
+   question.
+   For a plan the user can comment on: create a canvas (`canvas_create`
+   `kind=channel channel=<channel ID>`), attach it with
+   `op=view view={type:"canvas",canvas_id,access_level:"comment"}`, read it and
+   its comments with `op=canvas_read`, and revise with `op=canvas_write`. Edit the
+   markdown `canvas_read` returned (it starts with the canvas title as `#`) and
+   send the whole document; unchanged sections keep their comments.
+4. Finish by posting a summary with `post_channel` `channel=<channel ID>`
+   (it returns the message `ts`), then `op=archive` with that `ts` as
+   `summary_ts`.
+
+If a user starts a code channel from Slack's own UI and mentions Pinet there,
+Pinet adopts it: the mention arrives with `thread_ts=<channel ID>` and the
+session works the same way.
+
+The Slack stop button interrupts the owning agent's turn like the interrupt
+reaction.
 
 ## Block Kit patterns
 

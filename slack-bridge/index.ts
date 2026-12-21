@@ -723,6 +723,7 @@ export default function (pi: ExtensionAPI) {
     consumeConfirmationReply,
     beginThreadStatus: (channelId, threadTs, status) =>
       slackThreadStatuses.begin(channelId, threadTs, status),
+    clearThreadStatus: (channelId, threadTs) => slackThreadStatuses.clear(channelId, threadTs),
     claimOwnedThread: (threadTs, channelId, source = "slack") => {
       if (getBrokerRole() === "broker") {
         brokerRuntime.claimThread(threadTs, channelId, source);
