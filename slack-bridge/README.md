@@ -205,7 +205,7 @@ By default every agent posts as the Pinet app. To show each agent's name and emo
 { "slack-bridge": { "agentDisplayIdentity": true } }
 ```
 
-Pinet's generated agent emoji become the message icon. Any other emoji goes in front of the name, and the app icon stays. In broker mode the broker's setting applies to every agent's posts. Slack marks customised posts as `bot_message`, which Pinet already ignores as input.
+Pinet's generated agent emoji become the message icon. Any other emoji goes in front of the name, and the app icon stays. In broker mode, set it on the broker and on every worker. Thread replies follow the broker's setting, and each worker's own setting covers its top-level posts and its "is working" status. The broker only ever shows an agent's registered name, so no worker can post as another agent or a person. Slack marks customised posts as `bot_message`, which Pinet already ignores as input.
 
 ### All configuration options
 

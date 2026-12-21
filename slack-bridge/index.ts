@@ -1532,7 +1532,15 @@ export default function (pi: ExtensionAPI) {
         if (!broker || !selfId) throw new Error("Broker agent identity is unavailable.");
         const result = await sendBrokerMessage(
           { db: broker.db, adapters: broker.adapters },
-          { threadId, body, senderAgentId: selfId },
+          {
+            threadId,
+            body,
+            senderAgentId: selfId,
+            // Same author and pi_agent_msg metadata as slack_send in Slack threads (#1102).
+            agentName,
+            agentEmoji,
+            agentOwnerToken,
+          },
         );
         return {
           messageId: result.message.id,

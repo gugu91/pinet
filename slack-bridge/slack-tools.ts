@@ -896,7 +896,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     pinetDelivery,
   } = deps;
 
-  function agentUsername(): Partial<SlackAgentIdentity> {
+  function agentIdentity(): Partial<SlackAgentIdentity> {
     return deps.getAgentDisplayIdentity?.()
       ? buildSlackAgentIdentity(getAgentName(), getAgentEmoji())
       : {};
@@ -1029,7 +1029,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         event_type: "pi_agent_msg",
         event_payload: { agent: getAgentName(), agent_owner: getAgentOwnerToken() },
       },
-      ...agentUsername(),
+      ...agentIdentity(),
     };
     if (blocks) {
       body.blocks = blocks;
@@ -4128,7 +4128,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
           event_type: "pi_agent_msg",
           event_payload: { agent: getAgentName(), agent_owner: getAgentOwnerToken() },
         },
-        ...agentUsername(),
+        ...agentIdentity(),
       });
 
       return {

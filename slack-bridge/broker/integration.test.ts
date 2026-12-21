@@ -1182,6 +1182,67 @@ describe("broker integration — client ↔ server ↔ DB", () => {
     ).toBe("C123");
   });
 
+  it("message.send posts under the sender's registered identity (#1102)", async () => {
+    const delivered: Array<{ agentName?: string; agentEmoji?: string }> = [];
+    server.setOutboundMessageAdapters([
+      {
+        name: "slack",
+        send: async (msg) => {
+          delivered.push({ agentName: msg.agentName, agentEmoji: msg.agentEmoji });
+        },
+      },
+    ]);
+    await client.register("Quiet Ivory Goose", "🪿");
+
+    await client.sendMessage({
+      threadId: "200.300",
+      body: "hello",
+      source: "slack",
+      channel: "C123",
+      agentName: "Thomas Mustier",
+      agentEmoji: "👤",
+    });
+
+    expect(delivered).toEqual([{ agentName: "Quiet Ivory Goose", agentEmoji: "🪿" }]);
+  });
+
+  it("limits Slack display overrides on forwarded calls to the caller's own identity (#1102)", async () => {
+    server.setOutboundMessageAdapters([
+      {
+        name: "slack",
+        send: async () => undefined,
+        invokeCapability: async ({ params }) => ({ result: { ok: true, echo: params } }),
+      },
+    ]);
+    await client.register("Quiet Ivory Goose", "🪿");
+    const forwardedBody = async (body: Record<string, string>) => {
+      const result = await client.invokeAdapterCapability("slack", "api.call", {
+        method: "chat.postMessage",
+        params: body,
+      });
+      return (result.echo as { params: Record<string, string> }).params;
+    };
+
+    expect(
+      await forwardedBody({
+        channel: "C123",
+        text: "hi",
+        username: "Thomas Mustier",
+        icon_url: "https://example.com/t.png",
+      }),
+    ).toEqual({
+      channel: "C123",
+      text: "hi",
+      username: "Quiet Ivory Goose",
+      icon_emoji: ":goose:",
+    });
+    // Calls without an override are forwarded unchanged.
+    expect(await forwardedBody({ channel: "C123", text: "plain" })).toEqual({
+      channel: "C123",
+      text: "plain",
+    });
+  });
+
   it("message.send delivers through the registered transport adapter", async () => {
     const send = async (_msg: {
       threadId: string;

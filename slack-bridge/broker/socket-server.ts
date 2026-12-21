@@ -16,6 +16,7 @@ import { dispatchDirectAgentMessage } from "./agent-messaging.js";
 import { sendBrokerMessage } from "./message-send.js";
 import { assertLoopbackTcpHost } from "./raw-tcp-loopback.js";
 import { summarizePinetStableId } from "../pinet-session-formatting.js";
+import { buildSlackAgentIdentity } from "../slack-access.js";
 import type {
   AgentInfo,
   AgentSessionSearchOptions,
@@ -1247,8 +1248,13 @@ export class BrokerSocketServer {
     const body = typeof params.body === "string" ? params.body : null;
     const source = typeof params.source === "string" ? params.source : undefined;
     const channel = typeof params.channel === "string" ? params.channel : undefined;
-    const agentName = typeof params.agentName === "string" ? params.agentName : undefined;
-    const agentEmoji = typeof params.agentEmoji === "string" ? params.agentEmoji : undefined;
+    // Post under the sender's registered identity, not one it supplies: Slack
+    // shows it as the author when agentDisplayIdentity is on (#1102).
+    const sender = this.db.getAgentById(state.agentId);
+    const agentName =
+      sender?.name ?? (typeof params.agentName === "string" ? params.agentName : undefined);
+    const agentEmoji =
+      sender?.emoji ?? (typeof params.agentEmoji === "string" ? params.agentEmoji : undefined);
     const agentOwnerToken =
       typeof params.agentOwnerToken === "string" ? params.agentOwnerToken : undefined;
     const blocks = Array.isArray(params.blocks)
@@ -1966,8 +1972,32 @@ export class BrokerSocketServer {
       return rpcError(id, RPC_INVALID_PARAMS, `${errorPrefix}: ${ownershipError}`);
     }
 
+    // Slack display overrides (chat:write.customize) may only show the
+    // caller's own registered identity, never another agent or person (#1102).
+    let callParams = capabilityParams;
+    const slackCallBody = capabilityParams.params;
+    if (
+      adapterName === "slack" &&
+      capability === "api.call" &&
+      slackCallBody &&
+      typeof slackCallBody === "object" &&
+      !Array.isArray(slackCallBody) &&
+      ["username", "icon_emoji", "icon_url"].some((key) => key in slackCallBody)
+    ) {
+      const rest = Object.fromEntries(
+        Object.entries(slackCallBody).filter(
+          ([key]) => key !== "username" && key !== "icon_emoji" && key !== "icon_url",
+        ),
+      );
+      const caller = state.agentId ? this.db.getAgentById(state.agentId) : null;
+      callParams = {
+        ...capabilityParams,
+        params: caller ? { ...rest, ...buildSlackAgentIdentity(caller.name, caller.emoji) } : rest,
+      };
+    }
+
     try {
-      const response = await adapter.invokeCapability({ capability, params: capabilityParams });
+      const response = await adapter.invokeCapability({ capability, params: callParams });
       this.applyAdapterCapabilityEffects(adapterName, response, state);
       return rpcOk(id, response.result);
     } catch (err) {
