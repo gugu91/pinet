@@ -59,11 +59,11 @@ The manifest includes these scopes:
 app_mentions:read    assistant:write      bookmarks:read
 bookmarks:write      canvases:read        canvases:write
 channels:history     channels:read        chat:write
-code_channels:manage commands             files:read
-files:write          groups:history       groups:read
-im:history           im:read              im:write
-pins:read            pins:write           reactions:read
-reactions:write      users:read
+chat:write.customize code_channels:manage commands
+files:read           files:write          groups:history
+groups:read          im:history           im:read
+im:write             pins:read            pins:write
+reactions:read       reactions:write      users:read
 ```
 
 The `commands` scope enables slash commands. The `files:read` scope is needed because Slack uses `files.info` for canvas comment pagination.
