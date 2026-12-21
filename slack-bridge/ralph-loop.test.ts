@@ -414,7 +414,7 @@ describe("runRalphLoopCycle snooze", () => {
       }),
       getSettings: () => ({ ralphSnoozeAfterEmptyCycles: 1 }),
     });
-    const ctx = { isIdle: () => true, ui: { notify: vi.fn() } } as unknown as ExtensionContext;
+    const ctx = { isIdle: () => true, ui: { notify: vi.fn() } } as never;
 
     const originalCwd = process.cwd();
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ralph-snooze-test-"));
