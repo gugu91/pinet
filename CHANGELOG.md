@@ -9,6 +9,21 @@ themselves create a new release entry, tag, or package version. Add a versioned
 entry only when a maintainer approves a real release with intentional package
 version bumps and publish scope.
 
+## Unreleased
+
+### Changed
+
+- The Slack app manifest switches from `assistant_view` to `agent_view` and subscribes to `app_context_changed` (#1102). Slack retires `assistant_view` in February 2027.
+- Thread status uses Slack agent sessions. Slack shows a fixed "Working…" with a Stop button, so the custom loading messages are gone. Pinet marks a session active when the agent's run ends (#1142).
+- In DMs, Pinet takes the channel the user is viewing from `app_context` and sets suggested prompts at the top of the Messages tab (#1142).
+- Slack Code channels: Pinet can create, adopt, read and edit code channels and their canvases (#1141).
+
+### Upgrade notes
+
+- **Update Pinet before switching the Slack app.** Releases before #1142 keep working on `agent_view` through Slack's compatibility layer, but without suggested prompts or DM context.
+- **The switch cannot be undone.** Running `pnpm deploy:slack` from this release switches the app straight away, so update Pinet first. To switch by hand instead, replace `assistant_view` with `agent_view` in the app's manifest editor, keeping `agent_description` and `suggested_prompts`, and add the `app_context_changed` bot event. The manifest change needs no reinstall and keeps the bot token; the new scopes in #1141 do need a reinstall. Existing assistant threads keep working.
+- **To try it first,** create a second app from the manifest in a test workspace, or in the same workspace under another name.
+
 ## [0.2.28] - 2026-11-11
 
 Pinet v0.2.28 preserves model-aware compaction outcomes when callbacks outlive their runtime (#1129).
