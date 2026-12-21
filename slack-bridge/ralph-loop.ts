@@ -582,7 +582,19 @@ export async function runRalphLoopCycle(
       new Map(agents.map((agent) => [agent.id, { emoji: agent.emoji, name: agent.name }])),
     );
     db.markTaskAssignmentsOrphanReported(orphanAlerts.silentIds);
-    db.clearTaskAssignmentsOrphanReported(orphanAlerts.recoveredIds);
+    // Only re-arm alerts for workers that are actually back; one that later unregistered
+    // (departedAt) is still gone and must not be reported again when it is purged.
+    const departedAgentIds = new Set(
+      agents.filter((agent) => agent.departedAt != null).map((agent) => agent.id),
+    );
+    const agentIdByAssignmentId = new Map(
+      rawTrackedAssignments.map((assignment) => [assignment.id, assignment.agentId]),
+    );
+    db.clearTaskAssignmentsOrphanReported(
+      orphanAlerts.recoveredIds.filter(
+        (id) => !departedAgentIds.has(agentIdByAssignmentId.get(id) ?? ""),
+      ),
+    );
     const newOrphanAlertIds = orphanAlerts.reportIds.filter(
       (id) => !state.warnedOrphanAssignmentIds.has(id),
     );

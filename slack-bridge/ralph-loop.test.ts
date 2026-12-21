@@ -791,7 +791,11 @@ describe("lost workers' unfinished assignments", () => {
   async function runCycles(
     db: BrokerDB,
     times: number[],
-    options: { deliver?: (cycle: number) => boolean; beforeCycle?: (cycle: number) => void } = {},
+    options: {
+      deliver?: (cycle: number) => boolean;
+      beforeCycle?: (cycle: number) => void;
+      notify?: (message: string, level?: string) => void;
+    } = {},
   ): Promise<string[][]> {
     vi.spyOn(gitMetadata, "probeGitBranch").mockResolvedValue(undefined);
     const resolve = taskAssignments.resolveTaskAssignments;
@@ -818,7 +822,7 @@ describe("lost workers' unfinished assignments", () => {
     });
     const ctx = {
       isIdle: (): boolean => true,
-      ui: { notify: (_message: string, _level?: string): void => {} },
+      ui: { notify: options.notify ?? ((): void => {}) },
     } as ExtensionContext;
     const perCycle: string[][] = [];
     for (const [index, time] of times.entries()) {
@@ -886,12 +890,17 @@ describe("lost workers' unfinished assignments", () => {
       db.recordTaskAssignment("worker", 128, null, "a2a:worker", null);
       db.disconnectAgent("worker", 15_000);
 
+      const notify = vi.fn();
       const cycles = await runCycles(
         db,
-        [start + 3 * minute, start + 20 * minute, start + 25 * minute],
-        { deliver: (cycle) => cycle > 0 },
+        [start + 3 * minute, start + 10 * minute, start + 20 * minute, start + 25 * minute],
+        { deliver: (cycle) => cycle > 1, notify },
       );
       expect(cycles[0]).toEqual([]);
+      expect(cycles[1]).toEqual([]);
+      // Warned once while undelivered, not on every retry.
+      expect(notify.mock.calls.filter(([, level]) => level === "warning")).toHaveLength(1);
+      cycles.shift();
       expect(cycles[1].join("\n")).toContain("died with #128 (repo unknown) unfinished");
       expect(cycles[2].join("\n")).not.toContain("unfinished");
     } finally {
@@ -938,6 +947,39 @@ describe("lost workers' unfinished assignments", () => {
       expect(cycles[0].join("\n")).toContain("died with #129");
       expect(cycles[1].join("\n")).not.toContain("unfinished");
       expect(cycles[2].join("\n")).toContain("died with #129");
+    } finally {
+      db.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does not report a lost worker twice when it later unregisters and is purged", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-21T10:00:00.000Z");
+    vi.setSystemTime(start);
+    const db = new BrokerDB(":memory:");
+    db.initialize();
+    try {
+      db.registerAgent("broker", "Broker", "B", 1, { role: "broker" });
+      db.registerAgent("worker", "Late Lark", "🐦", 2);
+      db.recordTaskAssignment("worker", 130, null, "a2a:worker", null);
+      db.disconnectAgent("worker", 15_000);
+
+      const cycles = await runCycles(
+        db,
+        [start + 3 * minute, start + 10 * minute, start + 3 * 60 * minute],
+        {
+          beforeCycle: (cycle) => {
+            if (cycle === 1) db.unregisterAgent("worker");
+          },
+        },
+      );
+      expect(cycles[0].join("\n")).toContain("died with #130");
+      expect(cycles[1].join("\n")).not.toContain("unfinished");
+      expect(cycles[2].join("\n")).not.toContain("unfinished");
+      expect(db.getAgentById("worker")).toBeNull();
+      expect(db.listTaskAssignments()).toHaveLength(0);
     } finally {
       db.close();
       vi.useRealTimers();
