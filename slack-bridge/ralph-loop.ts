@@ -15,12 +15,12 @@ import {
   shouldDeliverRalphLoopFollowUp,
   filterAgentsForMeshVisibility,
   resolveRalphLoopIntervalMs,
+  resolveRalphGhostVisibilityWindowMs,
   resolveRalphSnoozeAfterEmptyCycles,
   resolveRalphSnoozeDurationMs,
   DEFAULT_RALPH_LOOP_NUDGE_COOLDOWN_MS,
   DEFAULT_RALPH_LOOP_FOLLOW_UP_COOLDOWN_MS,
   DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS,
-  DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS,
 } from "./helpers.js";
 import { DEFAULT_HEARTBEAT_TIMEOUT_MS } from "./broker/socket-server.js";
 import { HEARTBEAT_INTERVAL_MS } from "./broker/client.js";
@@ -317,11 +317,7 @@ export async function runRalphLoopCycle(
 
     const currentBranch = (await probeGitBranch(process.cwd())) ?? null;
     const now = Date.now();
-    // Keep lost workers visible for one full cycle after their reconnect grace runs out, so
-    // RALPH sees each real ghost at least once.
-    const recentGhostWindowMs =
-      DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS +
-      resolveRalphLoopIntervalMs(deps.getSettings?.() ?? {});
+    const recentGhostWindowMs = resolveRalphGhostVisibilityWindowMs(deps.getSettings?.() ?? {});
 
     const agents = db.getAllAgents();
     const workloads = filterAgentsForMeshVisibility(agents, {

@@ -102,6 +102,39 @@ describe("createPinetControlPlaneDashboard", () => {
     expect(snapshot?.detachedLanes[0]).toContain("issue-123 [detached]");
   });
 
+  it("still counts a worker lost past the reconnect grace as a ghost", async () => {
+    const lostAt = new Date(Date.now() - 3 * 60_000).toISOString();
+    const dashboard = createPinetControlPlaneDashboard({
+      getActiveBrokerDb: () => {
+        const db = createDb();
+        return {
+          ...db,
+          getAllAgents: () => [
+            ...db.getAllAgents(),
+            {
+              id: "lost-1",
+              name: "Lost Lark",
+              emoji: "🐦",
+              status: "idle" as const,
+              lastHeartbeat: lostAt,
+              disconnectedAt: lostAt,
+              resumableUntil: null,
+              metadata: { role: "worker" },
+            },
+          ],
+        };
+      },
+      getActiveBrokerSelfId: () => "broker-1",
+      heartbeatTimerActive: () => true,
+      maintenanceTimerActive: () => true,
+      getLastMaintenance: () => null,
+    });
+
+    const snapshot = await dashboard.buildCurrentBrokerControlPlaneDashboardSnapshot();
+
+    expect(snapshot?.ghostAgents).toBe(1);
+  });
+
   it("returns null when no broker database is active", async () => {
     const dashboard = createPinetControlPlaneDashboard({
       getActiveBrokerDb: () => null,

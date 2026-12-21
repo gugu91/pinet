@@ -677,6 +677,7 @@ export default function (pi: ExtensionAPI) {
     maintenanceTimerActive: () => brokerRuntime.maintenanceTimerActive(),
     getLastMaintenance: () => brokerRuntime.getLastMaintenance(),
     getRalphSnoozeStatus: () => brokerRuntime.getRalphSnoozeStatus(),
+    getSettings: () => settings,
   });
   const { buildCurrentBrokerControlPlaneDashboardSnapshot } = pinetControlPlaneDashboard;
 

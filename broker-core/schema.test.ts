@@ -1749,6 +1749,33 @@ describe("BrokerDB message sync identity", () => {
     }
   });
 
+  it("adds the departed_at agent column when migrating a v25 broker database", () => {
+    const { db, dir } = createDb();
+    cleanupDirs.push(dir);
+    const dbPath = path.join(dir, "broker.db");
+    db.close();
+
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        ALTER TABLE agents DROP COLUMN departed_at;
+        PRAGMA user_version = 25;
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new BrokerDB(dbPath);
+    try {
+      upgraded.initialize();
+      upgraded.registerAgent("leaver", "Leaver", "👋", 1);
+      upgraded.unregisterAgent("leaver");
+      expect(upgraded.getAgentById("leaver")?.departedAt).toEqual(expect.any(String));
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("persists document ownership, aliases, and deduplicated subscriptions", () => {
     const { db, dir } = createDb();
     cleanupDirs.push(dir);
