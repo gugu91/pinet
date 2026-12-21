@@ -541,6 +541,8 @@ export interface TaskAssignmentInfo {
   repoName: string | null;
   repoRoot: string | null;
   taskKind: TaskAssignmentKind;
+  /** When RALPH reported this assignment as left unfinished by a lost or departed worker. */
+  orphanReportedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

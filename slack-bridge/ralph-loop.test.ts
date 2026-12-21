@@ -7,6 +7,7 @@ import {
   applyTrackedAssignmentIdleReplyStalls,
   buildTrackedAssignmentReplyNudgeMessage,
   clearRalphLoopSnooze,
+  collectOrphanedAssignmentAlerts,
   createRalphLoopState,
   getRalphLoopSnoozeStatus,
   hydrateRalphLoopReportedGhosts,
@@ -18,6 +19,7 @@ import {
 } from "./ralph-loop.js";
 import { DEFAULT_RALPH_LOOP_INTERVAL_MS, rewriteRalphLoopGhostAnomalies } from "./helpers.js";
 import { BrokerDB } from "./broker/schema.js";
+import { runBrokerMaintenancePass } from "./broker/maintenance.js";
 import * as taskAssignments from "./task-assignments.js";
 import * as gitMetadata from "./git-metadata.js";
 
@@ -164,6 +166,8 @@ describe("runRalphLoopCycle snooze", () => {
       ui: { notify: (_message: string, _level?: string): void => {} },
     } as ExtensionContext;
     try {
+      db.registerAgent("old-worker", "Old", "O", 1);
+      db.registerAgent("new-worker", "New", "N", 2);
       db.recordTaskAssignment("old-worker", 732, null, "a2a:old", null);
       await runRalphLoopCycle(ctx, state, deps);
       expect(state.pendingTaskAssignmentReport).not.toBeNull();
@@ -326,6 +330,7 @@ describe("runRalphLoopCycle snooze", () => {
       listTaskAssignments: () => [],
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
+      markTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: (record: unknown) => {
         records.push(record);
       },
@@ -399,6 +404,7 @@ describe("runRalphLoopCycle snooze", () => {
       listTaskAssignments: () => [],
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
+      markTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: vi.fn(),
     };
     const deps = createLoopDeps({
@@ -456,6 +462,7 @@ describe("runRalphLoopCycle snooze", () => {
       listTaskAssignments: () => [],
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
+      markTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: vi.fn(),
     };
     const deps = createLoopDeps({
@@ -505,7 +512,19 @@ describe("runRalphLoopCycle snooze", () => {
     const now = new Date().toISOString();
     const db = {
       getRecentRalphCycles: () => [],
-      getAllAgents: () => [],
+      getAllAgents: () => [
+        {
+          id: "worker-1",
+          name: "worker-1",
+          emoji: "",
+          pid: 1,
+          connectedAt: now,
+          lastSeen: now,
+          lastHeartbeat: now,
+          metadata: null,
+          status: "idle",
+        },
+      ],
       getPendingInboxCount: () => 0,
       getOwnedThreadCount: () => 0,
       getBacklogCount: () => 0,
@@ -526,6 +545,7 @@ describe("runRalphLoopCycle snooze", () => {
       ],
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
+      markTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: (record: unknown) => {
         records.push(record);
       },
@@ -758,5 +778,179 @@ describe("buildTrackedAssignmentReplyNudgeMessage", () => {
     expect(buildTrackedAssignmentReplyNudgeMessage([114, 463], "2026-04-20T10:00:00.000Z")).toBe(
       "RALPH LOOP nudge (2026-04-20T10:00:00.000Z): you are idle after tracked assignments #114, #463 and still have not sent any agent reply to the original sender. Please report outcome or blocker now.",
     );
+  });
+});
+
+describe("lost workers' unfinished assignments", () => {
+  const minute = 60_000;
+
+  async function runCycles(
+    db: BrokerDB,
+    times: number[],
+    afterEach: (followUps: string[]) => void = () => undefined,
+  ): Promise<string[][]> {
+    vi.spyOn(gitMetadata, "probeGitBranch").mockResolvedValue(undefined);
+    const resolve = taskAssignments.resolveTaskAssignments;
+    const runner: taskAssignments.CommandRunner = async () => ({
+      stdout: JSON.stringify({ number: 1, state: "OPEN" }),
+    });
+    vi.spyOn(taskAssignments, "resolveTaskAssignments").mockImplementation(
+      (assignments, cwd, _runner, lanes) => resolve(assignments, cwd, runner, lanes),
+    );
+    const state = createRalphLoopState();
+    let followUps: string[] = [];
+    const deps = createLoopDeps({
+      getBrokerDb: () => db,
+      getBrokerAgentId: () => "broker",
+      runMaintenance: () => {
+        runBrokerMaintenancePass(db, { brokerAgentId: "broker", staleAfterMs: 15_000 });
+      },
+      trySendFollowUp: (body, onDelivered) => {
+        followUps.push(body);
+        onDelivered();
+      },
+    });
+    const ctx = {
+      isIdle: (): boolean => true,
+      ui: { notify: (_message: string, _level?: string): void => {} },
+    } as ExtensionContext;
+    const perCycle: string[][] = [];
+    for (const time of times) {
+      vi.setSystemTime(time);
+      followUps = [];
+      state.followUpPending = false;
+      await runRalphLoopCycle(ctx, state, deps);
+      perCycle.push(followUps);
+      afterEach(followUps);
+    }
+    return perCycle;
+  }
+
+  it("reports a ghost's unfinished work once, before the purge deletes it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-21T10:00:00.000Z");
+    vi.setSystemTime(start);
+    const db = new BrokerDB(":memory:");
+    db.initialize();
+    try {
+      db.registerAgent("broker", "Broker", "B", 1, { role: "broker" });
+      db.registerAgent("worker", "Lost Lark", "🐦", 2);
+      db.recordTaskAssignment("worker", 123, null, "a2a:worker", null, {
+        repoOwner: "gugu91",
+        repoName: "pinet",
+      });
+      db.disconnectAgent("worker", 15_000);
+
+      const cycles = await runCycles(db, [
+        start + 1 * minute,
+        start + 4 * minute,
+        start + 9 * minute,
+      ]);
+      const alert =
+        "worker 🐦 Lost Lark (worker) died with #123 (gugu91/pinet) unfinished — reassign?";
+      expect(cycles[0].join("\n")).not.toContain("unfinished");
+      expect(cycles[1].join("\n")).toContain(alert);
+      expect(cycles[2].join("\n")).not.toContain("unfinished");
+      expect(db.listTaskAssignments()).toHaveLength(1);
+
+      // The purge (1h grace) only removes the agent and its reported assignment afterwards.
+      vi.setSystemTime(start + 2 * 60 * minute);
+      runBrokerMaintenancePass(db, { brokerAgentId: "broker", staleAfterMs: 15_000 });
+      expect(db.getAgentById("worker")).toBeNull();
+      expect(db.listTaskAssignments()).toHaveLength(0);
+    } finally {
+      db.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("holds a purged agent's unfinished work until RALPH has reported it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-21T10:00:00.000Z");
+    vi.setSystemTime(start);
+    const db = new BrokerDB(":memory:");
+    db.initialize();
+    try {
+      db.registerAgent("broker", "Broker", "B", 1, { role: "broker" });
+      db.registerAgent("worker", "Gone Gull", "🕊️", 2);
+      db.recordTaskAssignment("worker", 124, null, "a2a:worker", null, {
+        repoOwner: "gugu91",
+        repoName: "pinet",
+      });
+      db.unregisterAgent("worker");
+      vi.setSystemTime(start + 2 * 60 * minute);
+      runBrokerMaintenancePass(db, { brokerAgentId: "broker", staleAfterMs: 15_000 });
+      expect(db.getAgentById("worker")).toBeNull();
+      expect(db.listTaskAssignments()).toHaveLength(1);
+
+      const cycles = await runCycles(db, [start + 121 * minute, start + 126 * minute]);
+      expect(cycles[0].join("\n")).toContain(
+        "worker worker left with #124 (gugu91/pinet) unfinished — reassign?",
+      );
+      expect(cycles[0].join("\n")).not.toContain("WORKER STATUS");
+      expect(cycles[1].join("\n")).not.toContain("unfinished");
+      expect(db.listTaskAssignments()).toHaveLength(0);
+    } finally {
+      db.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps the alert pending until it is actually delivered", () => {
+    const now = "2026-12-21T10:00:00.000Z";
+    const assignment = {
+      id: 1,
+      agentId: "gone",
+      issueNumber: 125,
+      branch: null,
+      prNumber: null,
+      status: "assigned" as const,
+      threadId: "a2a:gone",
+      sourceMessageId: null,
+      repoOwner: null,
+      repoName: null,
+      repoRoot: null,
+      taskKind: "implementation" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const projected = {
+      ...assignment,
+      nextStatus: "assigned" as const,
+      nextPrNumber: null,
+      branchAheadCount: 0,
+      issueState: "OPEN" as const,
+    };
+    const closedIssue = { ...projected, id: 2, issueNumber: 126, issueState: "CLOSED" as const };
+    const live = { ...projected, id: 3, agentId: "live", issueNumber: 127 };
+
+    const alerts = collectOrphanedAssignmentAlerts(
+      [
+        assignment,
+        { ...assignment, id: 2, issueNumber: 126 },
+        { ...assignment, id: 3, agentId: "live" },
+      ],
+      [projected, closedIssue, live],
+      new Set(["live"]),
+      new Set(),
+      new Map(),
+    );
+    expect(alerts).toEqual({
+      lines: ["worker gone left with #125 (repo unknown) unfinished — reassign?"],
+      reportIds: [1],
+      silentIds: [2],
+    });
+
+    expect(
+      collectOrphanedAssignmentAlerts(
+        [{ ...assignment, orphanReportedAt: now }],
+        [projected],
+        new Set(),
+        new Set(),
+        new Map(),
+      ).lines,
+    ).toEqual([]);
   });
 });
