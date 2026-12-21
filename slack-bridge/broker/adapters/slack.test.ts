@@ -4102,16 +4102,22 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
   });
 });
 
+interface SlackCallBody {
+  channel_id?: string;
+  thread_ts?: string;
+  status?: string;
+}
+
 describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
   let originalFetch: typeof globalThis.fetch;
-  let calls: Array<{ method: string; body: Record<string, unknown> }>;
+  let calls: Array<{ method: string; body: SlackCallBody }>;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
     calls = [];
     globalThis.fetch = vi.fn<typeof fetch>(async (input, init) => {
       const rawBody = typeof init?.body === "string" ? init.body : "";
-      const body: Record<string, unknown> = rawBody.startsWith("{")
+      const body: SlackCallBody = rawBody.startsWith("{")
         ? JSON.parse(rawBody)
         : Object.fromEntries(new URLSearchParams(rawBody));
       const method = String(input).replace("https://slack.com/api/", "");
