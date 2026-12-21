@@ -3,9 +3,9 @@ import type { SlackCall } from "./slack-access.js";
 import { isCodeChannelThreadKey } from "./slack-code-channels.js";
 
 // Slack ends a `processing` agent session after one hour; progress updates
-// re-send it at most this often, which also re-asserts a session another
-// caller set to active mid-turn.
-export const SLACK_THREAD_STATUS_REFRESH_MS = 5 * 60_000; // agent-default (not a user rule): 2026-12-21
+// re-send it at most this often. That also restores "Working…" soon after the
+// broker marks a session active on an interim reply.
+export const SLACK_THREAD_STATUS_REFRESH_MS = 60_000; // agent-default (not a user rule): 2026-12-21
 
 export const DEFAULT_SLACK_THREAD_STATUS = "is thinking…";
 
@@ -69,6 +69,15 @@ export class SlackThreadStatusManager {
     await this.markProcessing(channelId, threadTs);
   }
 
+  /** begin/clear for an explicit agent request: Slack errors reach the caller. */
+  async set(channelId: string, threadTs: string, working: boolean): Promise<void> {
+    if (working) await this.markProcessing(channelId, threadTs, { throwOnError: true });
+    else {
+      this.processing.delete(statusKey(channelId, threadTs));
+      await this.send(channelId, threadTs, "", { throwOnError: true });
+    }
+  }
+
   /** A progress update: refresh the session only when it was not sent recently. */
   async update(channelId: string, threadTs: string, _status?: string): Promise<void> {
     const entry = this.processing.get(statusKey(channelId, threadTs));
@@ -92,7 +101,11 @@ export class SlackThreadStatusManager {
     await Promise.all(entries.map((entry) => this.send(entry.channelId, entry.threadTs, "")));
   }
 
-  private async markProcessing(channelId: string, threadTs: string): Promise<void> {
+  private async markProcessing(
+    channelId: string,
+    threadTs: string,
+    options: { throwOnError?: boolean } = {},
+  ): Promise<void> {
     const key = statusKey(channelId, threadTs);
     this.processing.delete(key);
     // agent-default (not a user rule): 2026-12-21 — bounds memory; an evicted
@@ -102,14 +115,19 @@ export class SlackThreadStatusManager {
       if (oldest !== undefined) this.processing.delete(oldest);
     }
     this.processing.set(key, { channelId, threadTs, sentAt: this.now() });
-    await this.send(channelId, threadTs, DEFAULT_SLACK_THREAD_STATUS);
+    await this.send(channelId, threadTs, DEFAULT_SLACK_THREAD_STATUS, options);
   }
 
   private now(): number {
     return (this.deps.now ?? Date.now)();
   }
 
-  private async send(channelId: string, threadTs: string, status: string): Promise<void> {
+  private async send(
+    channelId: string,
+    threadTs: string,
+    status: string,
+    options: { throwOnError?: boolean } = {},
+  ): Promise<void> {
     try {
       await setSlackThreadStatus({
         slack: this.deps.slack,
@@ -119,6 +137,7 @@ export class SlackThreadStatusManager {
         status,
       });
     } catch (error) {
+      if (options.throwOnError) throw error;
       reportDiagnostic(
         "error",
         `[slack-bridge] Slack thread status update failed: ${this.deps.formatError(error)}`,

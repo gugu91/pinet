@@ -122,8 +122,7 @@ export interface RegisterSlackToolsDeps {
   getBotUserId: () => string | null;
   /** The agent's session status tracker, so slack_status ends with the agent's run (#1102). */
   threadStatus?: {
-    begin: (channelId: string, threadTs: string) => Promise<void>;
-    clear: (channelId: string, threadTs: string) => Promise<void>;
+    set: (channelId: string, threadTs: string, working: boolean) => Promise<void>;
   };
   pinetDelivery?: SlackPinetDeliveryPort;
 }
@@ -2543,9 +2542,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       const channelId = await resolveSlackTargetChannel(params.thread_ts, params.channel);
       const status = params.clear === true ? "" : DEFAULT_SLACK_THREAD_STATUS;
       if (deps.threadStatus) {
-        await (status
-          ? deps.threadStatus.begin(channelId, params.thread_ts)
-          : deps.threadStatus.clear(channelId, params.thread_ts));
+        await deps.threadStatus.set(channelId, params.thread_ts, status.length > 0);
       } else {
         await setSlackThreadStatus({
           slack,

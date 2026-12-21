@@ -133,6 +133,19 @@ describe("SlackThreadStatusManager", () => {
     expect(statuses(slack)).toEqual(["1.1:processing"]);
   });
 
+  it("surfaces Slack errors for explicit set calls", async () => {
+    const manager = new SlackThreadStatusManager({
+      slack: vi.fn(async () => {
+        throw new Error("missing_scope");
+      }),
+      getBotToken: () => "xoxb-test",
+      formatError: String,
+    });
+
+    await expect(manager.set("C1", "1.1", true)).rejects.toThrow("missing_scope");
+    await expect(manager.set("C1", "1.1", false)).rejects.toThrow("missing_scope");
+  });
+
   it("logs status failures instead of throwing", async () => {
     const sink = vi.fn();
     setDiagnosticSink(sink);

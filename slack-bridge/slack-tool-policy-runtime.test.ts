@@ -195,9 +195,16 @@ describe("createSlackToolPolicyRuntime", () => {
       ["C200", "200.1", "is thinking…"],
     ]);
 
-    // Turn boundaries inside one run leave the sessions working.
+    // Turn boundaries inside one run leave the sessions working, and later
+    // turns' progress still refreshes every thread in the run.
     await runtime.onTurnEnd();
     expect(clearAllThreadStatuses).not.toHaveBeenCalled();
+    await runtime.onTurnStart();
+    await runtime.onToolCall({ toolName: "read", input: { path: "README.md" } });
+    expect(updateThreadStatus.mock.calls).toEqual([
+      ["C100", "100.1", "Calling tool…"],
+      ["C200", "200.1", "Calling tool…"],
+    ]);
 
     await runtime.onAgentEnd();
     expect(clearAllThreadStatuses).toHaveBeenCalledTimes(1);
