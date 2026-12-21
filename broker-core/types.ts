@@ -319,6 +319,8 @@ export interface AgentInfo {
   laneId?: string | null;
   disconnectedAt?: string | null;
   resumableUntil?: string | null;
+  /** Set when the agent unregistered on purpose; cleared when it registers or heartbeats again. */
+  departedAt?: string | null;
   idleSince?: string | null;
   lastActivity?: string | null;
   lifecycleState?: AgentLifecycleState;

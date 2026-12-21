@@ -1729,6 +1729,8 @@ export function resolveRalphSnoozeAfterEmptyCycles(settings: SlackBridgeSettings
 
 export interface RalphLoopAgentWorkload extends AgentVisibilityInput {
   lastSeen?: string;
+  departedAt?: string | null;
+  lifecycleState?: string;
   pendingInboxCount: number;
   ownedThreadCount: number;
 }
@@ -1792,9 +1794,13 @@ export function evaluateRalphLoopCycle(
       continue;
     }
 
-    // A clean unregister clears the resumable lease to null, whereas a dropped socket always
-    // gets one, so a null lease on a disconnected agent means it left on purpose.
-    if (workload.disconnectedAt != null && workload.resumableUntil === null) {
+    // Agents that unregistered on purpose, or are parked by hibernation, are not lost.
+    if (
+      workload.departedAt != null ||
+      workload.lifecycleState === "hibernating" ||
+      workload.lifecycleState === "hibernated" ||
+      workload.lifecycleState === "waking"
+    ) {
       continue;
     }
 

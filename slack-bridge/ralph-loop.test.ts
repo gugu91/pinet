@@ -370,6 +370,65 @@ describe("runRalphLoopCycle snooze", () => {
     ]);
   });
 
+  it("auto-snoozes when the only working agent has already departed", async () => {
+    const state = createRalphLoopState();
+    const now = new Date().toISOString();
+    const db = {
+      getRecentRalphCycles: () => [],
+      getAllAgents: () => [
+        {
+          id: "worker-1",
+          name: "Departed Spren",
+          emoji: "👋",
+          pid: 1234,
+          connectedAt: now,
+          lastSeen: now,
+          lastHeartbeat: now,
+          lastActivity: now,
+          metadata: null,
+          status: "working",
+          disconnectedAt: now,
+          resumableUntil: null,
+          departedAt: now,
+        },
+      ],
+      getPendingInboxCount: () => 0,
+      getOwnedThreadCount: () => 0,
+      getBacklogCount: () => 0,
+      listTaskAssignmentsAwaitingFirstReply: () => [],
+      listTaskAssignments: () => [],
+      getMessagesByIds: () => [],
+      listPinetLanes: () => [],
+      recordRalphCycle: vi.fn(),
+    };
+    const deps = createLoopDeps({
+      getBrokerDb: () => db as never,
+      getBrokerAgentId: () => "broker-1",
+      getLastMaintenance: () => ({
+        pendingBacklogCount: 0,
+        assignedBacklogCount: 0,
+        reapedAgentIds: [],
+        nudgedAgentIds: [],
+        repairedThreadClaims: 0,
+        anomalies: [],
+      }),
+      getSettings: () => ({ ralphSnoozeAfterEmptyCycles: 1 }),
+    });
+    const ctx = { isIdle: () => true, ui: { notify: vi.fn() } } as unknown as ExtensionContext;
+
+    const originalCwd = process.cwd();
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ralph-snooze-test-"));
+    try {
+      process.chdir(tempDir);
+      await runRalphLoopCycle(ctx, state, deps);
+    } finally {
+      process.chdir(originalCwd);
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+
+    expect(getRalphLoopSnoozeStatus(state).active).toBe(true);
+  });
+
   it("wakes a manual snooze when a new live worker becomes active", async () => {
     const state = createRalphLoopState();
     const logActivity = vi.fn();

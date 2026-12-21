@@ -2766,8 +2766,9 @@ describe("evaluateRalphLoopCycle", () => {
     expect(result.anomalies.some((item) => item.includes("expected `main`"))).toBe(true);
   });
 
-  it("treats a clean exit as departed and gives lost workers a reconnect grace", () => {
-    const lostWorker = (id: string, lostAt: string, resumableUntil: string | null) => ({
+  it("skips departed and hibernating agents and gives lost workers a reconnect grace", () => {
+    // Shape after stale-agent pruning: lease nulled, disconnectedAt kept.
+    const lostWorker = (id: string, lostAt: string) => ({
       emoji: "👻",
       name: id,
       id,
@@ -2776,19 +2777,18 @@ describe("evaluateRalphLoopCycle", () => {
       lastSeen: lostAt,
       lastHeartbeat: lostAt,
       disconnectedAt: lostAt,
-      resumableUntil,
+      resumableUntil: null,
       pendingInboxCount: 0,
       ownedThreadCount: 0,
     });
+    const longAgo = "2026-04-01T00:00:00.000Z";
     const result = evaluateRalphLoopCycle(
       [
-        lostWorker("departed", "2026-04-01T00:00:00.000Z", null),
-        lostWorker("reconnecting", "2026-04-01T00:01:00.000Z", "2026-04-01T00:01:15.000Z"),
-        lostWorker("lost", "2026-04-01T00:00:00.000Z", "2026-04-01T00:00:15.000Z"),
-        {
-          ...lostWorker("silent", "2026-04-01T00:01:00.000Z", null),
-          disconnectedAt: null,
-        },
+        { ...lostWorker("departed", longAgo), departedAt: longAgo },
+        { ...lostWorker("hibernated", longAgo), lifecycleState: "hibernated" },
+        lostWorker("reconnecting", "2026-04-01T00:01:00.000Z"),
+        { ...lostWorker("silent", "2026-04-01T00:01:00.000Z"), disconnectedAt: null },
+        lostWorker("lost", longAgo),
       ],
       {
         now: Date.parse("2026-04-01T00:02:00.000Z"),

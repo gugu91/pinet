@@ -107,6 +107,7 @@ interface AgentRow {
   lane_id: string | null;
   disconnected_at: string | null;
   resumable_until: string | null;
+  departed_at: string | null;
   idle_since: string | null;
   last_activity: string | null;
   lifecycle_state: string;
@@ -264,6 +265,7 @@ function rowToAgent(row: AgentRow): AgentInfo {
     laneId: row.lane_id,
     disconnectedAt: row.disconnected_at,
     resumableUntil: row.resumable_until,
+    departedAt: row.departed_at,
     idleSince: row.idle_since,
     lastActivity: row.last_activity,
     lifecycleState: row.lifecycle_state as AgentLifecycleState,
@@ -991,7 +993,7 @@ export function defaultDbPath(): string {
 
 export const DEFAULT_RESUMABLE_WINDOW_MS = 15_000;
 export const DEFAULT_DISCONNECTED_PURGE_GRACE_MS = 60 * 60_000;
-export const CURRENT_BROKER_SCHEMA_VERSION = 25;
+export const CURRENT_BROKER_SCHEMA_VERSION = 26;
 
 /**
  * Lifecycle states whose durable identity, inbox, thread ownership, and runtime
@@ -2099,6 +2101,14 @@ function runSchemaMigrations(db: DatabaseSync): void {
         case 25:
           createDocumentTables(db);
           break;
+        case 26:
+          ensureColumn(
+            db,
+            "agents",
+            "departed_at",
+            "ALTER TABLE agents ADD COLUMN departed_at TEXT",
+          );
+          break;
         default:
           throw new Error(`Unsupported broker schema migration target: ${nextVersion}`);
       }
@@ -2267,6 +2277,7 @@ export class BrokerDB implements BrokerDBInterface {
          lane_id = excluded.lane_id,
          disconnected_at = NULL,
          resumable_until = NULL,
+         departed_at = NULL,
          idle_since = excluded.idle_since,
          last_activity = NULL`,
     ).run(
@@ -3644,10 +3655,9 @@ export class BrokerDB implements BrokerDBInterface {
       }
       this.requeueUndeliveredMessagesInternal(id, "agent_disconnected");
       db.prepare("DELETE FROM inbox WHERE agent_id = ?").run(id);
-      db.prepare("UPDATE agents SET disconnected_at = ?, resumable_until = NULL WHERE id = ?").run(
-        now,
-        id,
-      );
+      db.prepare(
+        "UPDATE agents SET disconnected_at = ?, resumable_until = NULL, departed_at = ? WHERE id = ?",
+      ).run(now, now, id);
       db.prepare("UPDATE threads SET owner_agent = NULL WHERE owner_agent = ?").run(id);
       if (agent?.parentAgentId) {
         this.notifyParentOfChildExit(agent, "unregistered");
@@ -4258,7 +4268,7 @@ export class BrokerDB implements BrokerDBInterface {
   heartbeatAgent(id: string): void {
     const db = this.getDb();
     db.prepare(
-      "UPDATE agents SET last_heartbeat = ?, disconnected_at = NULL, resumable_until = NULL WHERE id = ?",
+      "UPDATE agents SET last_heartbeat = ?, disconnected_at = NULL, resumable_until = NULL, departed_at = NULL WHERE id = ?",
     ).run(new Date().toISOString(), id);
   }
 

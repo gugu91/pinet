@@ -1251,6 +1251,20 @@ describe("BrokerDB", () => {
     expect(db.getAgentById("a1")).not.toBeNull();
   });
 
+  it("marks a clean unregister as departed and clears the mark when the agent returns", () => {
+    db.registerAgent("leaver", "Leaver", "👋", 1, undefined, "host:session:/tmp/leaver");
+    db.registerAgent("dropped", "Dropped", "📉", 2);
+    db.unregisterAgent("leaver");
+    db.disconnectAgent("dropped", 0);
+    db.pruneStaleAgents(0);
+
+    expect(db.getAgentById("leaver")?.departedAt).toEqual(expect.any(String));
+    expect(db.getAgentById("dropped")?.departedAt).toBeNull();
+
+    db.registerAgent("leaver", "Leaver", "👋", 3, undefined, "host:session:/tmp/leaver");
+    expect(db.getAgentById("leaver")?.departedAt).toBeNull();
+  });
+
   it("purgeDisconnectedAgents waits for the grace window before deleting ghosts", () => {
     db.registerAgent("active", "Active", "🟢", 1);
     db.registerAgent("resumable", "Resumable", "🟡", 2);
