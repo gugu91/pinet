@@ -7,6 +7,8 @@ export interface PendingSlackToolPolicyTurn {
   threadTs: string | undefined;
   channel: string | undefined;
   threadCount: number;
+  /** Every thread in the batch with a known channel, for agent session status. */
+  threads: Array<{ channel: string; threadTs: string }>;
 }
 
 export function buildPendingSlackToolPolicyTurn(
@@ -20,6 +22,16 @@ export function buildPendingSlackToolPolicyTurn(
     threadTs: threadIds.length === 1 ? threadIds[0] : undefined,
     channel: channels.length === 1 ? channels[0] : undefined,
     threadCount: threadIds.length,
+    threads: [
+      ...new Map(
+        messages
+          .filter((message) => message.threadTs && message.channel)
+          .map((message) => [
+            message.threadTs,
+            { channel: message.channel!, threadTs: message.threadTs },
+          ]),
+      ).values(),
+    ],
   };
 }
 

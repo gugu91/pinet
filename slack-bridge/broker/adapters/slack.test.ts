@@ -13,10 +13,7 @@ import {
 import { SlackSocketModeClient, type SlackThreadContext } from "../../slack-access.js";
 import type { OutboundMessage } from "./types.js";
 import type { AgentSessionStoppedEvent } from "../../slack-code-channels.js";
-import {
-  SLACK_THREAD_STATUS_HEARTBEAT_MS,
-  type SlackThreadStatusManager,
-} from "../../slack-thread-status.js";
+import type { SlackThreadStatusManager } from "../../slack-thread-status.js";
 
 async function waitForAssertion(assertion: () => void, attempts = 50): Promise<void> {
   let lastError: unknown;
@@ -4186,26 +4183,21 @@ describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
     );
   });
 
-  it("stops its own heartbeat when a worker ends the session through the broker", async () => {
-    vi.useFakeTimers();
-    try {
-      const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
-      const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
-      await statuses.begin("C1", "8.1");
-      await adapter.invokeCapability({
-        capability: "api.call",
-        params: {
-          method: "agents.sessions.setStatus",
-          params: { channel_id: "C1", thread_ts: "8.1", status: "active" },
-        },
-      });
-      calls.length = 0;
+  it("does not re-end a session a worker already ended through the broker", async () => {
+    const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
+    await statuses.begin("C1", "8.1");
+    await adapter.invokeCapability({
+      capability: "api.call",
+      params: {
+        method: "agents.sessions.setStatus",
+        params: { channel_id: "C1", thread_ts: "8.1", status: "active" },
+      },
+    });
+    calls.length = 0;
 
-      await vi.advanceTimersByTimeAsync(SLACK_THREAD_STATUS_HEARTBEAT_MS * 2);
+    await statuses.clearAll();
 
-      expect(calls.filter((call) => call.method === "agents.sessions.setStatus")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(calls.filter((call) => call.method === "agents.sessions.setStatus")).toEqual([]);
   });
 });

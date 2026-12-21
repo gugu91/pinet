@@ -234,10 +234,19 @@ export interface SlackAppContextDto {
 export function extractAppContext(
   appContext: SlackAppContextDto | undefined,
 ): SlackThreadContext | null {
-  const channel = appContext?.entities?.find(
-    (entity) => entity.type === "slack#/types/channel_id" && !!entity.value,
+  const entities = Array.isArray(appContext?.entities) ? appContext.entities : [];
+  const channel = entities.find(
+    (entity) =>
+      entity?.type === "slack#/types/channel_id" &&
+      typeof entity.value === "string" &&
+      entity.value.length > 0,
   );
-  return channel?.value ? buildSlackThreadContext(channel.value, channel.team_id) : null;
+  return channel?.value
+    ? buildSlackThreadContext(
+        channel.value,
+        typeof channel.team_id === "string" ? channel.team_id : undefined,
+      )
+    : null;
 }
 
 export interface ParsedAppHomeOpened {

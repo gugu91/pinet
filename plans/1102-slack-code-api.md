@@ -153,9 +153,11 @@ traffic was diverted from the running broker.
 
 - Lane-integrated code channels (broker opens one per lane/PR, maps PR tabs).
 - **Done (Stage A):** all thread status uses `agents.sessions.setStatus`
-  (`processing`/`active`, 30-minute heartbeat against the one-hour timeout). Every path that
-  ends a turn clears through the status manager, and the broker stops its own heartbeat
-  when a worker ends a session through it. DM context comes from `app_context` on
+  (`processing`/`active`). Sessions no longer clear when the agent posts, so each process
+  tracks the threads it marked processing: a turn marks every Slack thread in its batch,
+  and the end of the agent run (or shutdown) marks them all ready. There is no heartbeat;
+  progress updates re-send `processing` at most every 5 minutes, and Slack's one-hour
+  timeout bounds anything a crash leaves behind. DM context comes from `app_context` on
   `message.im` when present (agent_view). Suggested prompts are set without `thread_ts`
   when the app DM's Messages tab opens. The #1100 guard only suppresses replies under
   `assistant_app_thread` roots, which agent_view no longer creates.

@@ -169,15 +169,43 @@ describe("createSlackToolPolicyRuntime", () => {
     expect(requireToolPolicy).not.toHaveBeenCalled();
   });
 
-  it("brackets a single Slack thread with visible status updates", async () => {
+  it("marks every Slack thread in a batch working and ends them all at agent end (#1102)", async () => {
     const beginThreadStatus = vi.fn(async () => undefined);
     const updateThreadStatus = vi.fn(async () => undefined);
-    const clearThreadStatus = vi.fn(async () => undefined);
+    const clearAllThreadStatuses = vi.fn(async () => undefined);
     const { deps } = createDeps({
       beginThreadStatus,
       updateThreadStatus,
-      clearThreadStatus,
+      clearAllThreadStatuses,
     });
+    const runtime = createSlackToolPolicyRuntime(deps);
+
+    runtime.deliverTrackedSlackFollowUpMessage({
+      prompt: "batch prompt",
+      messages: [
+        { channel: "C100", threadTs: "100.1" },
+        { channel: "C200", threadTs: "200.1" },
+        { channel: "C100", threadTs: "100.1" },
+      ],
+    });
+    await runtime.onInput({ source: "extension", text: "batch prompt" });
+    await runtime.onTurnStart();
+    expect(beginThreadStatus.mock.calls).toEqual([
+      ["C100", "100.1", "is thinking…"],
+      ["C200", "200.1", "is thinking…"],
+    ]);
+
+    // Turn boundaries inside one run leave the sessions working.
+    await runtime.onTurnEnd();
+    expect(clearAllThreadStatuses).not.toHaveBeenCalled();
+
+    await runtime.onAgentEnd();
+    expect(clearAllThreadStatuses).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports progress on a single Slack thread", async () => {
+    const updateThreadStatus = vi.fn(async () => undefined);
+    const { deps } = createDeps({ updateThreadStatus });
     const runtime = createSlackToolPolicyRuntime(deps);
 
     runtime.deliverTrackedSlackFollowUpMessage({
@@ -186,13 +214,8 @@ describe("createSlackToolPolicyRuntime", () => {
     });
     await runtime.onInput({ source: "extension", text: "status prompt" });
     await runtime.onTurnStart();
-    expect(beginThreadStatus).toHaveBeenCalledWith("C100", "100.1", "is thinking…");
-
     await runtime.onToolCall({ toolName: "read", input: { path: "README.md" } });
     expect(updateThreadStatus).toHaveBeenCalledWith("C100", "100.1", "Calling tool…");
-
-    await runtime.onTurnEnd();
-    expect(clearThreadStatus).toHaveBeenCalledWith("C100", "100.1");
   });
 
   it("clears the active Slack tool-policy turn on agent_end", async () => {

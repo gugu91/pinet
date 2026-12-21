@@ -20,7 +20,8 @@ export interface SlackToolPolicyRuntimeDeps {
   deliverFollowUpMessage: (prompt: string) => boolean;
   beginThreadStatus?: (channel: string, threadTs: string, status: string) => Promise<void>;
   updateThreadStatus?: (channel: string, threadTs: string, status: string) => Promise<void>;
-  clearThreadStatus?: (channel: string, threadTs: string) => Promise<void>;
+  /** Mark every thread this agent set processing as ready (#1102). */
+  clearAllThreadStatuses?: () => Promise<void>;
 }
 
 export interface SlackToolPolicyRuntime {
@@ -71,37 +72,29 @@ export function createSlackToolPolicyRuntime(
   async function onTurnStart(): Promise<void> {
     activeSlackToolPolicyTurn = nextSlackToolPolicyTurn;
     nextSlackToolPolicyTurn = null;
-    if (activeSlackToolPolicyTurn?.channel && activeSlackToolPolicyTurn.threadTs) {
-      await deps
-        .beginThreadStatus?.(
-          activeSlackToolPolicyTurn.channel,
-          activeSlackToolPolicyTurn.threadTs,
-          "is thinking…",
-        )
-        .catch(() => {
-          /* best effort */
-        });
-    }
+    // Every Slack thread in the batch is being worked on, not just a single-thread turn's.
+    await Promise.all(
+      (activeSlackToolPolicyTurn?.threads ?? []).map((thread) =>
+        deps.beginThreadStatus?.(thread.channel, thread.threadTs, "is thinking…"),
+      ),
+    ).catch(() => {
+      /* best effort */
+    });
   }
 
   async function onTurnEnd(): Promise<void> {
-    const turn = activeSlackToolPolicyTurn;
+    // The agent may run more turns; its session status ends with the run, in onAgentEnd.
     activeSlackToolPolicyTurn = null;
-    if (turn?.channel && turn.threadTs) {
-      await deps.clearThreadStatus?.(turn.channel, turn.threadTs).catch(() => {
-        /* best effort */
-      });
-    }
   }
 
   async function onAgentEnd(): Promise<void> {
-    const turn = activeSlackToolPolicyTurn;
     activeSlackToolPolicyTurn = null;
-    if (turn?.channel && turn.threadTs) {
-      await deps.clearThreadStatus?.(turn.channel, turn.threadTs).catch(() => {
-        /* best effort */
-      });
-    }
+    // Agent sessions do not clear when the agent posts, so the end of the run ends
+    // every session this agent marked processing, including batched threads it
+    // did not reply in (#1102).
+    await deps.clearAllThreadStatuses?.().catch(() => {
+      /* best effort */
+    });
   }
 
   async function onToolCall(event: {

@@ -1,9 +1,10 @@
 import { setDiagnosticSink } from "@pinet/transport-core/diagnostics";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SLACK_THREAD_STATUS,
   setSlackThreadStatus,
   SlackThreadStatusManager,
+  SLACK_THREAD_STATUS_REFRESH_MS,
 } from "./slack-thread-status.js";
 import type { SlackCall } from "./slack-access.js";
 
@@ -67,47 +68,10 @@ describe("setSlackThreadStatus for code channels (#1102)", () => {
 });
 
 describe("SlackThreadStatusManager", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
+  const statuses = (slack: ReturnType<typeof vi.fn<SlackCall>>) =>
+    slack.mock.calls.map(([, , body]) => `${body?.thread_ts}:${body?.status}`);
 
-  it("heartbeats latest status without overlapping refreshes", async () => {
-    let resolveSecondCall: (() => void) | undefined;
-    const slack: SlackCall = vi
-      .fn()
-      .mockResolvedValueOnce({})
-      .mockImplementationOnce(
-        () =>
-          new Promise<Record<string, unknown>>((resolve) => {
-            resolveSecondCall = () => resolve({});
-          }),
-      )
-      .mockResolvedValue({});
-    const manager = new SlackThreadStatusManager({
-      slack,
-      getBotToken: () => "xoxb-test",
-      formatError: (error) => (error instanceof Error ? error.message : String(error)),
-      heartbeatMs: 90_000,
-    });
-
-    await manager.begin("C123", "123.456", "Reading context…");
-    await vi.advanceTimersByTimeAsync(90_000);
-    await vi.advanceTimersByTimeAsync(90_000);
-
-    expect(slack).toHaveBeenCalledTimes(2);
-    expect(slack).toHaveBeenLastCalledWith("agents.sessions.setStatus", "xoxb-test", {
-      channel_id: "C123",
-      thread_ts: "123.456",
-      status: "processing",
-    });
-
-    resolveSecondCall?.();
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(90_000);
-    expect(slack).toHaveBeenCalledTimes(3);
-  });
-
-  it("does not resend processing when only the label changes", async () => {
+  it("marks every thread it set processing as ready on clearAll, once", async () => {
     const slack = vi.fn<SlackCall>(async () => ({}));
     const manager = new SlackThreadStatusManager({
       slack,
@@ -115,11 +79,58 @@ describe("SlackThreadStatusManager", () => {
       formatError: String,
     });
 
-    await manager.begin("C123", "123.456");
-    await manager.update("C123", "123.456", "Calling tool…");
-    await manager.clear("C123", "123.456");
+    await manager.begin("C1", "1.1");
+    await manager.begin("C2", "2.2");
+    await manager.clearAll();
+    await manager.clearAll();
 
-    expect(slack.mock.calls.map(([, , body]) => body?.status)).toEqual(["processing", "active"]);
+    expect(statuses(slack)).toEqual([
+      "1.1:processing",
+      "2.2:processing",
+      "1.1:active",
+      "2.2:active",
+    ]);
+  });
+
+  it("refreshes processing on progress only after the refresh interval", async () => {
+    let now = 0;
+    const slack = vi.fn<SlackCall>(async () => ({}));
+    const manager = new SlackThreadStatusManager({
+      slack,
+      getBotToken: () => "xoxb-test",
+      formatError: String,
+      now: () => now,
+    });
+
+    await manager.begin("C1", "1.1");
+    await manager.update("C1", "1.1", "Calling tool…");
+    now = SLACK_THREAD_STATUS_REFRESH_MS;
+    await manager.update("C1", "1.1", "Calling tool…");
+    // An untracked thread (e.g. after a clear) is marked processing again right away.
+    await manager.clear("C1", "1.1");
+    await manager.update("C1", "1.1", "Calling tool…");
+
+    expect(statuses(slack)).toEqual([
+      "1.1:processing",
+      "1.1:processing",
+      "1.1:active",
+      "1.1:processing",
+    ]);
+  });
+
+  it("does not end sessions it forgot", async () => {
+    const slack = vi.fn<SlackCall>(async () => ({}));
+    const manager = new SlackThreadStatusManager({
+      slack,
+      getBotToken: () => "xoxb-test",
+      formatError: String,
+    });
+
+    await manager.begin("C1", "1.1");
+    manager.forget("C1", "1.1");
+    await manager.clearAll();
+
+    expect(statuses(slack)).toEqual(["1.1:processing"]);
   });
 
   it("logs status failures instead of throwing", async () => {
