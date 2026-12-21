@@ -56,12 +56,7 @@ import { fetchSlackFileToCache } from "./slack-file-access.js";
 import { extractSlackMessageFileMetadata } from "./slack-message-context.js";
 import { performSlackUpload, performSlackUploads, prepareSlackUpload } from "./slack-upload.js";
 import { TtlCache } from "./ttl-cache.js";
-import {
-  DEFAULT_SLACK_THREAD_STATUS,
-  normalizeSlackThreadStatus,
-  setSlackThreadStatus,
-  SLACK_THREAD_LOADING_MESSAGES,
-} from "./slack-thread-status.js";
+import { DEFAULT_SLACK_THREAD_STATUS, setSlackThreadStatus } from "./slack-thread-status.js";
 
 export interface SlackToolsThreadContextPort {
   resolveThreadChannel: (threadTs: string | undefined) => Promise<string | null>;
@@ -125,6 +120,10 @@ export interface RegisterSlackToolsDeps {
     conflict?: { toolPattern: string; action: string };
   };
   getBotUserId: () => string | null;
+  /** The agent's session status tracker, so slack_status ends with the agent's run (#1102). */
+  threadStatus?: {
+    set: (channelId: string, threadTs: string, working: boolean) => Promise<void>;
+  };
   pinetDelivery?: SlackPinetDeliveryPort;
 }
 
@@ -224,7 +223,7 @@ const SLACK_DISPATCHER_EXAMPLES: Record<string, Array<Record<string, unknown>>> 
   presence: [{ action: "presence", args: { users: ["@alice", "U123456"] } }],
   export: [{ action: "export", args: { thread_ts: "1712345678.000100", format: "markdown" } }],
   status: [
-    { action: "status", args: { thread_ts: "1712345678.000100", status: "Reading context…" } },
+    { action: "status", args: { thread_ts: "1712345678.000100" } },
     { action: "status", args: { thread_ts: "1712345678.000100", clear: true } },
   ],
   post_channel: [
@@ -2521,9 +2520,9 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     name: "slack_status",
     label: "Slack Thread Status",
     description:
-      "Set or clear Slack's in-thread shimmer/thinking status for the current thread. Best-effort; failures do not affect final replies.",
+      "Mark the current Slack thread's agent session as working (Slack shows Working… with a stop button) or, with clear=true, as ready. Best-effort; failures do not affect final replies.",
     promptSnippet:
-      "Update visible Slack thread status with short safe progress hints such as Reading context… or Drafting reply…. Do not expose chain-of-thought.",
+      "Mark a Slack thread as working, or clear it when you are done without replying.",
     parameters: Type.Object({
       thread_ts: Type.String({ description: "Slack thread timestamp to update." }),
       channel: Type.Optional(
@@ -2532,22 +2531,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
             "Optional channel name or ID. Omit when the thread is tracked by the Slack bridge.",
         }),
       ),
-      status: Type.Optional(
-        Type.Union(
-          [
-            Type.Literal("is thinking…"),
-            Type.Literal("Reading context…"),
-            Type.Literal("Calling tool…"),
-            Type.Literal("Drafting reply…"),
-            Type.Literal("Checking Slack…"),
-          ],
-          {
-            description:
-              "Controlled visible status text. Ignored when clear=true. Only safe operational progress labels are accepted.",
-          },
-        ),
-      ),
-      clear: Type.Optional(Type.Boolean({ description: "Clear the visible thread status." })),
+      clear: Type.Optional(Type.Boolean({ description: "Mark the session ready." })),
     }),
     async execute(_id, params) {
       requireToolPolicy(
@@ -2556,28 +2540,28 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         `thread_ts=${params.thread_ts} | channel=${params.channel ?? ""} | clear=${params.clear === true}`,
       );
       const channelId = await resolveSlackTargetChannel(params.thread_ts, params.channel);
-      const status =
-        params.clear === true
-          ? ""
-          : normalizeSlackThreadStatus(params.status ?? DEFAULT_SLACK_THREAD_STATUS);
-      await setSlackThreadStatus({
-        slack,
-        token: getBotToken(),
-        channelId,
-        threadTs: params.thread_ts,
-        status,
-        loadingMessages: SLACK_THREAD_LOADING_MESSAGES,
-      });
+      const status = params.clear === true ? "" : DEFAULT_SLACK_THREAD_STATUS;
+      if (deps.threadStatus) {
+        await deps.threadStatus.set(channelId, params.thread_ts, status.length > 0);
+      } else {
+        await setSlackThreadStatus({
+          slack,
+          token: getBotToken(),
+          channelId,
+          threadTs: params.thread_ts,
+          status,
+        });
+      }
       return {
         content: [
           {
             type: "text",
             text: status
-              ? `Updated Slack thread status to “${status}”.`
-              : "Cleared Slack thread status.",
+              ? "Marked the Slack thread as working."
+              : "Marked the Slack thread as ready.",
           },
         ],
-        details: { channel: channelId, thread_ts: params.thread_ts, status },
+        details: { channel: channelId, thread_ts: params.thread_ts, working: status.length > 0 },
       };
     },
   });

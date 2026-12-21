@@ -27,7 +27,7 @@ export function createAgentEventRuntime(deps: AgentEventRuntimeDeps): AgentEvent
     deliverFollowUpMessage: deps.deliverFollowUpMessage,
     beginThreadStatus: deps.beginThreadStatus,
     updateThreadStatus: deps.updateThreadStatus,
-    clearThreadStatus: deps.clearThreadStatus,
+    clearAllThreadStatuses: deps.clearAllThreadStatuses,
   });
 
   deps.setDeliverTrackedSlackFollowUpMessage(

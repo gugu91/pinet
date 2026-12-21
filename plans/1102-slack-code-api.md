@@ -146,13 +146,21 @@ traffic was diverted from the running broker.
 - The stop button is not separately configurable: any allowlisted user can stop an owned
   session (same bar as messages in that session).
 - No automatic decision to open a channel: the agent decides, guided by the skill text.
-- Thread status still uses `assistant.threads.setStatus` (via Slack's compatibility bridge)
-  for normal threads, to keep #754's loading copy; migrating it to `agents.sessions.*` and
-  `agent_view` is separate work before the February 2027 `assistant_view` deprecation.
+- Normal thread status moved to `agents.sessions.setStatus` in the follow-up below, which
+  drops #754's rotating loading copy (agent sessions show a fixed "Working…").
 
 ## Follow-ups
 
 - Lane-integrated code channels (broker opens one per lane/PR, maps PR tabs).
-- Migrate thread status to `agents.sessions.setStatus` and switch to `agent_view`.
+- **Done (Stage A):** all thread status uses `agents.sessions.setStatus`
+  (`processing`/`active`). Sessions no longer clear when the agent posts, so each process
+  tracks the threads it marked processing: a turn marks every Slack thread in its batch,
+  and the end of the agent run (or shutdown) marks them all ready. There is no heartbeat;
+  progress updates re-send `processing` at most once a minute, on every turn of the run, and Slack's one-hour
+  timeout bounds anything a crash leaves behind. DM context comes from `app_context` on
+  `message.im` when present (agent_view). Suggested prompts are set without `thread_ts`
+  when the app DM's Messages tab opens. The #1100 guard only suppresses replies under
+  `assistant_app_thread` roots, which agent_view no longer creates.
+- Switch the app to `agent_view` (irreversible) after a sandbox test.
 - Per-agent display identity via `chat:write.customize` (`username`/`icon_emoji` on posts
   and session status).

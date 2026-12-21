@@ -221,10 +221,40 @@ export function extractThreadContextChanged(
   return result;
 }
 
+/** `app_context` on message.im in the Agent messaging experience (agent_view). */
+export interface SlackAppContextDto {
+  entities?: Array<{ type?: string; value?: string; team_id?: string }>;
+}
+
+/**
+ * Read what the user was viewing when they messaged the agent (#1102). In
+ * agent_view this replaces the assistant_thread_started/context_changed
+ * context; the most relevant channel entity becomes the thread context.
+ */
+export function extractAppContext(
+  appContext: SlackAppContextDto | undefined,
+): SlackThreadContext | null {
+  const entities = Array.isArray(appContext?.entities) ? appContext.entities : [];
+  const channel = entities.find(
+    (entity) =>
+      entity?.type === "slack#/types/channel_id" &&
+      typeof entity.value === "string" &&
+      entity.value.length > 0,
+  );
+  return channel?.value
+    ? buildSlackThreadContext(
+        channel.value,
+        typeof channel.team_id === "string" ? channel.team_id : undefined,
+      )
+    : null;
+}
+
 export interface ParsedAppHomeOpened {
   userId: string;
   tab: string;
   eventTs: string | null;
+  /** The app DM, present when tab is "messages". */
+  channelId: string | null;
 }
 
 export function extractAppHomeOpened(evt: Record<string, unknown>): ParsedAppHomeOpened | null {
@@ -236,6 +266,7 @@ export function extractAppHomeOpened(evt: Record<string, unknown>): ParsedAppHom
     userId,
     tab,
     eventTs: typeof evt.event_ts === "string" && evt.event_ts.length > 0 ? evt.event_ts : null,
+    channelId: typeof evt.channel === "string" && evt.channel.length > 0 ? evt.channel : null,
   };
 }
 
@@ -455,25 +486,6 @@ export async function resolveSlackChannelId(input: ResolveSlackChannelIdInput): 
   throw new Error(`Channel "${name}" not found.`);
 }
 
-export interface ClearSlackThreadStatusInput {
-  slack: SlackCall;
-  token: string;
-  channelId: string;
-  threadTs: string;
-}
-
-export async function clearSlackThreadStatus(input: ClearSlackThreadStatusInput): Promise<void> {
-  try {
-    await input.slack("assistant.threads.setStatus", input.token, {
-      channel_id: input.channelId,
-      thread_ts: input.threadTs,
-      status: "",
-    });
-  } catch {
-    /* non-critical */
-  }
-}
-
 export interface SlackSuggestedPrompt {
   title: string;
   message: string;
@@ -483,7 +495,8 @@ export interface SetSlackSuggestedPromptsInput {
   slack: SlackCall;
   token: string;
   channelId: string;
-  threadTs: string;
+  /** Legacy assistant_view only: agent_view prompts live at the top of the DM. */
+  threadTs?: string;
   prompts: SlackSuggestedPrompt[];
 }
 
@@ -493,7 +506,7 @@ export async function setSlackSuggestedPrompts(
   try {
     await input.slack("assistant.threads.setSuggestedPrompts", input.token, {
       channel_id: input.channelId,
-      thread_ts: input.threadTs,
+      ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
       prompts: input.prompts,
     });
   } catch {
@@ -768,7 +781,7 @@ export class SlackSocketModeClient {
         }
         case "app_home_opened": {
           const parsed = extractAppHomeOpened(evt);
-          if (parsed && parsed.tab === "home") {
+          if (parsed) {
             await this.config.onAppHomeOpened?.(parsed);
           }
           break;

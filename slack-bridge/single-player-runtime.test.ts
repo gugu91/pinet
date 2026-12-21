@@ -362,6 +362,70 @@ describe("single-player-runtime", () => {
     );
   });
 
+  it("sets agent_view suggested prompts on the Messages tab and keeps the Home tab (#1102)", async () => {
+    const state: TestState = {
+      threads: new Map(),
+      pendingEyes: new Map(),
+      unclaimedThreads: new Set(),
+      inbox: [],
+      lastDmChannel: null,
+    };
+    const { deps, spies } = createDeps(state);
+    const runtime = createSinglePlayerRuntime(deps);
+    await runtime.connect(createContext(vi.fn()));
+    const socketConfig = socketState.config as SlackSocketModeClientConfig | null;
+
+    await socketConfig?.onAppHomeOpened?.({
+      userId: "U1",
+      tab: "messages",
+      eventTs: null,
+      channelId: "D1",
+    });
+    expect(spies.setSuggestedPrompts).toHaveBeenCalledWith("D1");
+    expect(spies.publishCurrentPinetHomeTab).not.toHaveBeenCalled();
+
+    await socketConfig?.onAppHomeOpened?.({
+      userId: "U1",
+      tab: "home",
+      eventTs: null,
+      channelId: null,
+    });
+    expect(spies.publishCurrentPinetHomeTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes DM thread context from app_context (#1102)", async () => {
+    const state: TestState = {
+      threads: new Map(),
+      pendingEyes: new Map(),
+      unclaimedThreads: new Set(),
+      inbox: [],
+      lastDmChannel: null,
+    };
+    const { deps, spies } = createDeps(state);
+    const runtime = createSinglePlayerRuntime(deps);
+    await runtime.connect(createContext(vi.fn()));
+    const socketConfig = socketState.config as SlackSocketModeClientConfig | null;
+
+    await socketConfig?.onMessage?.({
+      type: "message",
+      channel: "D1",
+      channel_type: "im",
+      user: "U1",
+      text: "summarise this",
+      ts: "300.1",
+      app_context: { entities: [{ type: "slack#/types/channel_id", value: "C_VIEW" }] },
+    });
+
+    expect(state.threads.get("300.1")?.context).toMatchObject({ channelId: "C_VIEW" });
+    expect(spies.pushInboxMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: expect.objectContaining({
+          workspace: expect.objectContaining({ channelId: "C_VIEW" }),
+        }),
+      }),
+    );
+  });
+
   it("routes connection and event errors to their respective TUI surfaces", async () => {
     const state: TestState = {
       threads: new Map(),

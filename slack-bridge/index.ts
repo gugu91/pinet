@@ -523,7 +523,6 @@ export default function (pi: ExtensionAPI) {
     rememberChannel,
     resolveChannel,
     resolveFollowerReplyChannel,
-    clearThreadStatus,
     setSuggestedPrompts,
     fetchSlackMessageByTs,
   } = slackRuntimeAccess;
@@ -582,8 +581,6 @@ export default function (pi: ExtensionAPI) {
     });
   });
   const agentCompletionRuntime = createAgentCompletionRuntime({
-    getThreads: () => threads,
-    clearThreadStatus,
     clearFollowUpPending: () => {
       brokerRuntime.clearFollowUpPending();
     },
@@ -601,7 +598,7 @@ export default function (pi: ExtensionAPI) {
       slackThreadStatuses.begin(channel, threadTs, status),
     updateThreadStatus: (channel, threadTs, status) =>
       slackThreadStatuses.update(channel, threadTs, status),
-    clearThreadStatus: (channel, threadTs) => slackThreadStatuses.clear(channel, threadTs),
+    clearAllThreadStatuses: () => slackThreadStatuses.clearAll(),
     onCompletionAgentEnd: agentCompletionRuntime.onAgentEnd,
     setDeliverTrackedSlackFollowUpMessage: (deliver) => {
       deliverTrackedSlackFollowUpMessage = deliver;
@@ -1445,6 +1442,7 @@ export default function (pi: ExtensionAPI) {
       rememberChannel,
       requireToolPolicy,
       getBotUserId: () => botUserId,
+      threadStatus: slackThreadStatuses,
       registerConfirmationRequest,
       pinetDelivery: {
         isEnabled: isPinetEnabled,
@@ -2073,6 +2071,8 @@ export default function (pi: ExtensionAPI) {
     resetPendingRemoteControlAcks();
     sessionUiRuntime.cleanupForSessionShutdown();
     flushPersist();
+    // Leave no session this process marked processing showing "Working…" (#1102).
+    await slackThreadStatuses.clearAll();
     try {
       await pinetRuntime.setMode(ctx, "off", { releaseIdentity: !reloading });
       // Top-level Slack tools run in every mode, including off: refuse new calls and abort

@@ -2,29 +2,12 @@ import { reportDiagnostic } from "@pinet/transport-core/diagnostics";
 import type { SlackCall } from "./slack-access.js";
 import { isCodeChannelThreadKey } from "./slack-code-channels.js";
 
-export const SLACK_THREAD_STATUS_HEARTBEAT_MS = 90_000;
-
-export const SLACK_THREAD_LOADING_MESSAGES = [
-  "Schlepping...",
-  "Combobulating...",
-  "Vibing...",
-  "Noodling...",
-  "Percolating...",
-  "Ruminating...",
-  "Consulting the void...",
-  "Asking the electrons...",
-  "Reticulating splines...",
-  "Consulting the rubber duck...",
-] as const;
+// Slack ends a `processing` agent session after one hour; progress updates
+// re-send it at most this often. That also restores "Working…" soon after the
+// broker marks a session active on an interim reply.
+export const SLACK_THREAD_STATUS_REFRESH_MS = 60_000; // agent-default (not a user rule): 2026-12-21
 
 export const DEFAULT_SLACK_THREAD_STATUS = "is thinking…";
-export const SLACK_THREAD_SAFE_STATUSES = [
-  DEFAULT_SLACK_THREAD_STATUS,
-  "Reading context…",
-  "Calling tool…",
-  "Drafting reply…",
-  "Checking Slack…",
-] as const;
 
 export interface SlackThreadStatusInput {
   slack: SlackCall;
@@ -32,25 +15,23 @@ export interface SlackThreadStatusInput {
   channelId: string;
   threadTs: string;
   status: string;
-  loadingMessages?: readonly string[];
 }
 
+/**
+ * Set the Slack agent session for a thread: a non-empty status shows Slack's
+ * "Working…" state with its stop button, an empty one marks the session ready
+ * (#1102). Agent sessions take no custom status text, and unlike the legacy
+ * assistant.threads.setStatus they do not clear when the agent posts, so every
+ * turn must end with an empty status.
+ */
 export async function setSlackThreadStatus(input: SlackThreadStatusInput): Promise<void> {
-  if (isCodeChannelThreadKey(input.channelId, input.threadTs)) {
-    // A code channel is one session: no thread_ts and no custom status copy.
-    await input.slack("agents.sessions.setStatus", input.token, {
-      channel_id: input.channelId,
-      status: input.status.length > 0 ? "processing" : "active",
-    });
-    return;
-  }
-  await input.slack("assistant.threads.setStatus", input.token, {
+  await input.slack("agents.sessions.setStatus", input.token, {
     channel_id: input.channelId,
-    thread_ts: input.threadTs,
-    status: input.status,
-    ...(input.status.length > 0
-      ? { loading_messages: [...(input.loadingMessages ?? SLACK_THREAD_LOADING_MESSAGES)] }
-      : {}),
+    // A code channel is one session, addressed without thread_ts.
+    ...(isCodeChannelThreadKey(input.channelId, input.threadTs)
+      ? {}
+      : { thread_ts: input.threadTs }),
+    status: input.status.length > 0 ? "processing" : "active",
   });
 }
 
@@ -58,171 +39,109 @@ export interface SlackThreadStatusManagerDeps {
   slack: SlackCall;
   getBotToken: () => string;
   formatError: (error: unknown) => string;
-  setInterval?: typeof setInterval;
-  clearInterval?: typeof clearInterval;
-  heartbeatMs?: number;
+  now?: () => number;
   maxActiveThreads?: number;
-  maxConsecutiveFailures?: number;
 }
 
-interface ActiveSlackThreadStatus {
+interface ProcessingThread {
   channelId: string;
   threadTs: string;
-  status: string;
-  timer: ReturnType<typeof setInterval> | null;
-  heartbeatInFlight: boolean;
-  consecutiveFailures: number;
+  sentAt: number;
 }
 
 function statusKey(channelId: string, threadTs: string): string {
   return `${channelId}:${threadTs}`;
 }
 
-export function normalizeSlackThreadStatus(status: string | undefined): string {
-  const normalized = (status ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!normalized) return DEFAULT_SLACK_THREAD_STATUS;
-  return (
-    SLACK_THREAD_SAFE_STATUSES.find((candidate) => candidate === normalized) ??
-    DEFAULT_SLACK_THREAD_STATUS
-  );
-}
-
+/**
+ * Tracks the Slack threads this process marked as processing, so the end of
+ * the agent's run can mark every one of them ready. There is no heartbeat:
+ * Slack's one-hour processing timeout bounds anything a crash leaves behind,
+ * and a timer here would keep re-setting sessions another process ended.
+ */
 export class SlackThreadStatusManager {
-  private readonly deps: Required<Pick<SlackThreadStatusManagerDeps, "formatError">> &
-    SlackThreadStatusManagerDeps;
-  private readonly active = new Map<string, ActiveSlackThreadStatus>();
+  private readonly processing = new Map<string, ProcessingThread>();
 
-  constructor(deps: SlackThreadStatusManagerDeps) {
-    this.deps = deps;
+  constructor(private readonly deps: SlackThreadStatusManagerDeps) {}
+
+  /** Mark a thread processing. The label is accepted for callers; Slack shows a fixed "Working…". */
+  async begin(channelId: string, threadTs: string, _status?: string): Promise<void> {
+    await this.markProcessing(channelId, threadTs);
   }
 
-  async begin(
-    channelId: string,
-    threadTs: string,
-    status = DEFAULT_SLACK_THREAD_STATUS,
-  ): Promise<void> {
-    await this.update(channelId, threadTs, status, { startHeartbeat: true });
+  /** begin/clear for an explicit agent request: Slack errors reach the caller. */
+  async set(channelId: string, threadTs: string, working: boolean): Promise<void> {
+    if (working) await this.markProcessing(channelId, threadTs, { throwOnError: true });
+    else {
+      this.processing.delete(statusKey(channelId, threadTs));
+      await this.send(channelId, threadTs, "", { throwOnError: true });
+    }
   }
 
-  async update(
-    channelId: string,
-    threadTs: string,
-    status: string,
-    options: { startHeartbeat?: boolean } = {},
-  ): Promise<void> {
-    const normalized = normalizeSlackThreadStatus(status);
-    const key = statusKey(channelId, threadTs);
-    let entry = this.active.get(key);
-    if (!entry) {
-      this.evictOldestIfNeeded();
-      entry = {
-        channelId,
-        threadTs,
-        status: normalized,
-        timer: null,
-        heartbeatInFlight: false,
-        consecutiveFailures: 0,
-      };
-      this.active.set(key, entry);
-    } else {
-      entry.status = normalized;
-    }
-
-    if (options.startHeartbeat && !entry.timer) {
-      const setIntervalFn = this.deps.setInterval ?? setInterval;
-      entry.timer = setIntervalFn(() => {
-        void this.heartbeat(entry!);
-      }, this.deps.heartbeatMs ?? SLACK_THREAD_STATUS_HEARTBEAT_MS);
-    }
-
-    await this.trySet(entry, normalized);
+  /** A progress update: refresh the session only when it was not sent recently. */
+  async update(channelId: string, threadTs: string, _status?: string): Promise<void> {
+    const entry = this.processing.get(statusKey(channelId, threadTs));
+    if (entry && this.now() - entry.sentAt < SLACK_THREAD_STATUS_REFRESH_MS) return;
+    await this.markProcessing(channelId, threadTs);
   }
 
   async clear(channelId: string, threadTs: string): Promise<void> {
-    const key = statusKey(channelId, threadTs);
-    const entry = this.active.get(key);
-    if (entry?.timer) {
-      const clearIntervalFn = this.deps.clearInterval ?? clearInterval;
-      clearIntervalFn(entry.timer);
-    }
-    this.active.delete(key);
+    this.processing.delete(statusKey(channelId, threadTs));
+    await this.send(channelId, threadTs, "");
+  }
 
-    await this.trySet(
-      {
-        channelId,
-        threadTs,
-        status: "",
-        timer: null,
-        heartbeatInFlight: false,
-        consecutiveFailures: 0,
-      },
-      "",
-    );
+  /** Stop tracking a thread whose session another caller already ended. */
+  forget(channelId: string, threadTs: string): void {
+    this.processing.delete(statusKey(channelId, threadTs));
   }
 
   async clearAll(): Promise<void> {
-    const entries = [...this.active.values()];
-    for (const entry of entries) {
-      await this.clear(entry.channelId, entry.threadTs);
-    }
+    const entries = [...this.processing.values()];
+    this.processing.clear();
+    await Promise.all(entries.map((entry) => this.send(entry.channelId, entry.threadTs, "")));
   }
 
-  private async heartbeat(entry: ActiveSlackThreadStatus): Promise<void> {
-    if (entry.heartbeatInFlight) return;
-    entry.heartbeatInFlight = true;
-    try {
-      await this.trySet(entry, entry.status);
-    } finally {
-      entry.heartbeatInFlight = false;
+  private async markProcessing(
+    channelId: string,
+    threadTs: string,
+    options: { throwOnError?: boolean } = {},
+  ): Promise<void> {
+    const key = statusKey(channelId, threadTs);
+    this.processing.delete(key);
+    // agent-default (not a user rule): 2026-12-21 — bounds memory; an evicted
+    // session falls back to Slack's one-hour timeout.
+    if (this.processing.size >= (this.deps.maxActiveThreads ?? 100)) {
+      const oldest = this.processing.keys().next().value;
+      if (oldest !== undefined) this.processing.delete(oldest);
     }
+    this.processing.set(key, { channelId, threadTs, sentAt: this.now() });
+    await this.send(channelId, threadTs, DEFAULT_SLACK_THREAD_STATUS, options);
   }
 
-  private evictOldestIfNeeded(): void {
-    const maxActiveThreads = this.deps.maxActiveThreads ?? 100;
-    if (this.active.size < maxActiveThreads) return;
-    const oldest = this.active.entries().next().value as
-      | [string, ActiveSlackThreadStatus]
-      | undefined;
-    if (!oldest) return;
-    const [key, entry] = oldest;
-    if (entry.timer) {
-      const clearIntervalFn = this.deps.clearInterval ?? clearInterval;
-      clearIntervalFn(entry.timer);
-    }
-    this.active.delete(key);
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
   }
 
-  private stopHeartbeat(entry: ActiveSlackThreadStatus): void {
-    if (entry.timer) {
-      const clearIntervalFn = this.deps.clearInterval ?? clearInterval;
-      clearIntervalFn(entry.timer);
-      entry.timer = null;
-    }
-    this.active.delete(statusKey(entry.channelId, entry.threadTs));
-  }
-
-  private async trySet(entry: ActiveSlackThreadStatus, status: string): Promise<void> {
+  private async send(
+    channelId: string,
+    threadTs: string,
+    status: string,
+    options: { throwOnError?: boolean } = {},
+  ): Promise<void> {
     try {
       await setSlackThreadStatus({
         slack: this.deps.slack,
         token: this.deps.getBotToken(),
-        channelId: entry.channelId,
-        threadTs: entry.threadTs,
+        channelId,
+        threadTs,
         status,
       });
-      entry.consecutiveFailures = 0;
     } catch (error) {
-      entry.consecutiveFailures += 1;
+      if (options.throwOnError) throw error;
       reportDiagnostic(
         "error",
         `[slack-bridge] Slack thread status update failed: ${this.deps.formatError(error)}`,
       );
-      if (status && entry.consecutiveFailures >= (this.deps.maxConsecutiveFailures ?? 3)) {
-        this.stopHeartbeat(entry);
-      }
     }
   }
 }

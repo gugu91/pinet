@@ -25,6 +25,7 @@ describe("Slack turn guardrail delivery ordering", () => {
       prompt: "guarded slack prompt",
       threadTs: "100.1",
       threadCount: 1,
+      threads: [],
     });
     expect(queue).toEqual([]);
   });
@@ -54,6 +55,7 @@ describe("Slack turn guardrail delivery ordering", () => {
       prompt: "batched",
       threadTs: undefined,
       threadCount: 2,
+      threads: [],
     });
   });
 });
