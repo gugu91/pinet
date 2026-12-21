@@ -430,6 +430,8 @@ export async function resolveCodeChannelAdoption(
     return false;
   }
   const adoptable = isAdoptableCodeChannel(info, input.botUserId);
-  input.cache.set(input.channel, adoptable);
+  // Re-check code channels that are not adoptable yet: Pinet may be added as a
+  // session agent after the first mention. Ordinary channels never become one.
+  if (adoptable || !info.isCodeChannel) input.cache.set(input.channel, adoptable);
   return adoptable;
 }

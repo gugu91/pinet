@@ -222,6 +222,18 @@ describe("code channel adoption", () => {
       false,
     );
     expect(cache.has("C9")).toBe(false);
+
+    // A code channel Pinet is not a session agent of yet is re-checked, not cached.
+    const notYet = vi.fn(async () => codeChannel(["U_OTHER"]));
+    expect(await resolveCodeChannelAdoption({ ...input, channel: "C8", lookup: notYet })).toBe(
+      false,
+    );
+    expect(cache.has("C8")).toBe(false);
+    const plain = vi.fn(async () => ({ channel: { id: "C7" } }));
+    expect(await resolveCodeChannelAdoption({ ...input, channel: "C7", lookup: plain })).toBe(
+      false,
+    );
+    expect(cache.get("C7")).toBe(false);
   });
 });
 

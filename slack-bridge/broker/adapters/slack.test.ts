@@ -4000,6 +4000,28 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     expect(calls.map((call) => call.method)).not.toContain("conversations.replies");
   });
 
+  it("does not look up or adopt channels for unauthorized mentions", async () => {
+    fetchMock.mockImplementation(async (input) => {
+      calls.push({ method: String(input).replace("https://slack.com/api/", ""), body: {} });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowedUsers: ["U_OK"],
+    });
+    Reflect.set(adapter, "botUserId", "U_BOT");
+    const handler = vi.fn();
+    adapter.onInbound(handler);
+
+    await Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+      { type: "message", user: "U_BAD", text: "<@U_BOT> hi", channel: "C_SLACKUI", ts: "9.2" },
+    ]);
+
+    expect(calls.map((call) => call.method)).not.toContain("conversations.info");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("adopts a code channel it did not create when mentioned there", async () => {
     fetchMock.mockImplementation(async (input) => {
       const method = String(input).replace("https://slack.com/api/", "");

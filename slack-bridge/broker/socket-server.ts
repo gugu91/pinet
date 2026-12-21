@@ -1994,18 +1994,24 @@ export class BrokerSocketServer {
         ? (capabilityParams.params as Record<string, unknown>)
         : {};
     const threadTs = typeof inner.thread_ts === "string" ? inner.thread_ts.trim() : "";
-    if (!threadTs) {
-      // #1102: a code channel session is keyed by its channel ID, and its
-      // messages and session/view calls carry no thread_ts.
-      // agents.conversations.getCanvas/setCanvasContent name the channel `channel`.
-      const channelField =
-        method === "chat.postMessage" ? inner.channel : (inner.channel_id ?? inner.channel);
-      const channelKey = typeof channelField === "string" ? channelField.trim() : "";
-      const owner = channelKey ? this.db.getThread(channelKey)?.ownerAgent : undefined;
-      if (!owner || owner === callerAgentId) return null;
-      return `Slack code channel ${channelKey} is owned by another agent; refusing cross-owner ${method}`;
+    if (!threadTs || method !== "chat.postMessage") {
+      // #1102: a code channel session is keyed by its channel ID. Its messages
+      // carry no thread_ts, and session/view/canvas calls are checked whether or
+      // not they pass one. Methods name the channel `channel_id` or `channel`
+      // (getCanvas/setCanvasContent), so every supplied field must pass.
+      const channelKeys = (
+        method === "chat.postMessage" ? [inner.channel] : [inner.channel_id, inner.channel]
+      )
+        .map((field) => (typeof field === "string" ? field.trim() : ""))
+        .filter((key) => key.length > 0);
+      for (const channelKey of channelKeys) {
+        const owner = this.db.getThread(channelKey)?.ownerAgent;
+        if (owner && owner !== callerAgentId) {
+          return `Slack code channel ${channelKey} is owned by another agent; refusing cross-owner ${method}`;
+        }
+      }
+      return null;
     }
-    if (method !== "chat.postMessage") return null;
 
     // Defense in depth (#855): even if a future call path forgot the
     // registration guard on the handler, refuse threaded chat.postMessage

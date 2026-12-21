@@ -403,6 +403,7 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
       }))
         ? channel
         : classified.threadTs;
+    if (shuttingDown) return;
 
     const ownership = await ensureLocalThreadOwnership(channel, threadTs);
     if (ownership !== "continue") {

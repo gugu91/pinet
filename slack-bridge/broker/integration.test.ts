@@ -1691,6 +1691,22 @@ describe("broker integration — client ↔ server ↔ DB", () => {
         content: "# hijack",
       }),
     ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.setCanvasContent", {
+        channel: "C-CODE",
+        channel_id: "C-DECOY",
+        canvas_id: "F1",
+        content: "# hijack",
+      }),
+    ).rejects.toThrow(/owned by another agent/i);
+    await expect(
+      client.slackProxy("agents.conversations.setCanvasContent", {
+        channel: "C-CODE",
+        thread_ts: "1.1",
+        canvas_id: "F1",
+        content: "# hijack",
+      }),
+    ).rejects.toThrow(/owned by another agent/i);
     expect(invokeCapability).not.toHaveBeenCalled();
 
     // Ordinary channels without a session owner are unaffected.

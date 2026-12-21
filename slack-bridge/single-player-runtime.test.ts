@@ -308,6 +308,60 @@ describe("single-player-runtime", () => {
     expect(spies.maybeDrainInboxIfIdle).toHaveBeenCalledWith(ctx);
   });
 
+  it("adopts a Slack-started code channel on mention, but not for unauthorized users (#1102)", async () => {
+    const state: TestState = {
+      threads: new Map(),
+      pendingEyes: new Map(),
+      unclaimedThreads: new Set(),
+      inbox: [],
+      lastDmChannel: null,
+    };
+    const slack = vi.fn(async (method: string) =>
+      method === "conversations.info"
+        ? {
+            ok: true,
+            channel: {
+              id: "C_CODE",
+              properties: {
+                record_channel: { record_type: "agent_channel" },
+                agent_session: { encoded_agent_bot_user_ids: ["U_BOT"] },
+              },
+            },
+          }
+        : method === "conversations.replies"
+          ? { ok: true, messages: [] }
+          : { ok: true },
+    );
+    const { deps, spies } = createDeps(state, {
+      slack,
+      isUserAllowed: (userId: string) => userId === "U_ALLOWED",
+    });
+    const runtime = createSinglePlayerRuntime(deps);
+    await runtime.connect(createContext(vi.fn()));
+    const socketConfig = socketState.config as SlackSocketModeClientConfig | null;
+
+    await socketConfig?.onMessage?.({
+      type: "message",
+      channel: "C_CODE",
+      user: "U_BAD",
+      text: "<@U_BOT> hi",
+      ts: "200.1",
+    });
+    expect(slack.mock.calls.map(([method]) => method)).not.toContain("conversations.info");
+
+    await socketConfig?.onMessage?.({
+      type: "message",
+      channel: "C_CODE",
+      user: "U_ALLOWED",
+      text: "<@U_BOT> take this",
+      ts: "200.2",
+    });
+    expect(slack).toHaveBeenCalledWith("conversations.info", "xoxb-test", { channel: "C_CODE" });
+    expect(spies.pushInboxMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "C_CODE", threadTs: "C_CODE" }),
+    );
+  });
+
   it("routes connection and event errors to their respective TUI surfaces", async () => {
     const state: TestState = {
       threads: new Map(),
