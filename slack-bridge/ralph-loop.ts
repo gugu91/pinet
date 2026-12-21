@@ -15,6 +15,7 @@ import {
   shouldDeliverRalphLoopFollowUp,
   filterAgentsForMeshVisibility,
   resolveRalphLoopIntervalMs,
+  resolveRalphGhostVisibilityWindowMs,
   resolveRalphSnoozeAfterEmptyCycles,
   resolveRalphSnoozeDurationMs,
   DEFAULT_RALPH_LOOP_NUDGE_COOLDOWN_MS,
@@ -63,6 +64,8 @@ export interface RalphLoopState {
   followUpSignature: string;
   taskAssignmentReportSignature: string;
   pendingTaskAssignmentReport: { message: string; signature: string } | null;
+  /** Orphaned assignment ids already raised in the UI/activity log while awaiting delivery. */
+  warnedOrphanAssignmentIds: Set<number>;
   workSignature: string | null;
   snoozeUntilMs: number;
   snoozeReason: string | null;
@@ -84,6 +87,7 @@ export function createRalphLoopState(): RalphLoopState {
     followUpSignature: "",
     taskAssignmentReportSignature: "",
     pendingTaskAssignmentReport: null,
+    warnedOrphanAssignmentIds: new Set(),
     workSignature: null,
     snoozeUntilMs: 0,
     snoozeReason: null,
@@ -108,6 +112,7 @@ export function resetRalphLoopState(state: RalphLoopState): void {
   state.followUpSignature = "";
   state.taskAssignmentReportSignature = "";
   state.pendingTaskAssignmentReport = null;
+  state.warnedOrphanAssignmentIds.clear();
   state.workSignature = null;
   clearRalphLoopSnooze(state);
 }
@@ -237,6 +242,78 @@ export function applyTrackedAssignmentIdleReplyStalls(
   return result;
 }
 
+export interface OrphanedAssignmentAlerts {
+  /** One line per lost worker listing its unfinished assignments. */
+  lines: string[];
+  /** Unfinished assignments in `lines`; mark them reported once the alert is delivered. */
+  reportIds: number[];
+  /** Orphaned assignments with nothing left to do; mark them reported straight away. */
+  silentIds: number[];
+  /** Reported assignments whose worker came back; clear the mark so a later loss alerts again. */
+  recoveredIds: number[];
+}
+
+/**
+ * Lost workers' unfinished assignments must be surfaced before #1137's purge cleanup deletes
+ * them. A worker counts as lost once it is a ghost past the reconnect grace, or once it is gone
+ * from the registry. Each assignment is reported until `orphanReportedAt` is set, so once per
+ * loss.
+ */
+export function collectOrphanedAssignmentAlerts(
+  rawAssignments: ReadonlyArray<TaskAssignmentInfo>,
+  projectedAssignments: ReadonlyArray<ResolvedTaskAssignment>,
+  registeredAgentIds: ReadonlySet<string>,
+  lostAgentIds: ReadonlySet<string>,
+  agentsById: ReadonlyMap<string, { emoji: string; name: string }>,
+): OrphanedAssignmentAlerts {
+  const projectedById = new Map(
+    projectedAssignments.map((assignment) => [assignment.id, assignment]),
+  );
+  const unfinishedByAgent = new Map<string, ResolvedTaskAssignment[]>();
+  const silentIds: number[] = [];
+  const recoveredIds: number[] = [];
+  for (const raw of rawAssignments) {
+    const lost = !registeredAgentIds.has(raw.agentId) || lostAgentIds.has(raw.agentId);
+    if (!lost) {
+      if (raw.orphanReportedAt != null) recoveredIds.push(raw.id);
+      continue;
+    }
+    if (raw.orphanReportedAt != null) {
+      continue;
+    }
+    const projected = projectedById.get(raw.id);
+    if (!projected || !isActiveTrackedAssignment(projected)) {
+      silentIds.push(raw.id);
+      continue;
+    }
+    unfinishedByAgent.set(raw.agentId, [...(unfinishedByAgent.get(raw.agentId) ?? []), projected]);
+  }
+
+  const lines = [...unfinishedByAgent].map(([agentId, assignments]) => {
+    const agent = agentsById.get(agentId);
+    const label = agent ? `${agent.emoji} ${agent.name} (${agentId})`.trim() : agentId;
+    const verb = registeredAgentIds.has(agentId) ? "died" : "left";
+    const issues = assignments
+      .sort((left, right) => left.issueNumber - right.issueNumber)
+      .map((assignment) => {
+        const repo =
+          assignment.repoOwner && assignment.repoName
+            ? `${assignment.repoOwner}/${assignment.repoName}`
+            : (assignment.repoRoot ?? "repo unknown");
+        return `#${assignment.issueNumber} (${repo})`;
+      })
+      .join(", ");
+    return `worker ${label} ${verb} with ${issues} unfinished — reassign?`;
+  });
+
+  return {
+    lines,
+    reportIds: [...unfinishedByAgent.values()].flat().map((assignment) => assignment.id),
+    silentIds,
+    recoveredIds,
+  };
+}
+
 // ─── Callbacks ───────────────────────────────────────────
 
 export function hydrateRalphLoopReportedGhosts(
@@ -316,7 +393,7 @@ export async function runRalphLoopCycle(
 
     const currentBranch = (await probeGitBranch(process.cwd())) ?? null;
     const now = Date.now();
-    const recentGhostWindowMs = DEFAULT_HEARTBEAT_TIMEOUT_MS * 2;
+    const recentGhostWindowMs = resolveRalphGhostVisibilityWindowMs(deps.getSettings?.() ?? {});
 
     const agents = db.getAllAgents();
     const workloads = filterAgentsForMeshVisibility(agents, {
@@ -382,22 +459,10 @@ export async function runRalphLoopCycle(
       state.reportedGhosts.add(ghostId);
     }
 
-    const visibleEvaluation = ghostRewrite.evaluation;
-    const visibleSignature = buildRalphLoopAnomalySignature(visibleEvaluation);
-    const nonGhostSignature = ghostRewrite.nonGhostAnomalies.join("|");
-    const hasOutstandingAnomalies =
-      visibleEvaluation.ghostAgentIds.length > 0 || visibleEvaluation.anomalies.length > 0;
-    const ralphNotifications = buildRalphLoopCycleNotifications(visibleEvaluation, cycleStartedAt);
-    const followUpPrompt =
-      ghostRewrite.newGhostIds.length === 0 &&
-      ghostRewrite.clearedGhostIds.length > 0 &&
-      ghostRewrite.nonGhostAnomalies.length === 0
-        ? null
-        : ralphNotifications.followUpPrompt;
-
     const agentsById = new Map(
       workloads.map((workload) => [workload.id, { emoji: workload.emoji, name: workload.name }]),
     );
+    const registeredAgentIds = new Set(agents.map((agent) => agent.id));
     let projectedAssignments: ResolvedTaskAssignment[] = [];
     let taskProgressChanged = false;
     const rawTrackedAssignments = db.listTaskAssignments();
@@ -494,23 +559,75 @@ export async function runRalphLoopCycle(
       }
 
       state.pendingTaskAssignmentReport = getPendingTaskAssignmentReport(
-        projectedAssignments,
+        projectedAssignments.filter((assignment) => registeredAgentIds.has(assignment.agentId)),
         agentsById,
         state.taskAssignmentReportSignature,
         cycleStartedAt,
       );
     }
 
+    // Judge "lost" over the whole registry, not RALPH's visibility window, so an alert that
+    // could not be delivered in the ghost's first cycle is retried until it is.
+    const lostAgentIds = new Set(
+      evaluateRalphLoopCycle(
+        agents.map((agent) => ({ ...agent, pendingInboxCount: 0, ownedThreadCount: 0 })),
+        evaluationOptions,
+      ).ghostAgentIds,
+    );
+    const orphanAlerts = collectOrphanedAssignmentAlerts(
+      rawTrackedAssignments,
+      projectedAssignments,
+      registeredAgentIds,
+      lostAgentIds,
+      new Map(agents.map((agent) => [agent.id, { emoji: agent.emoji, name: agent.name }])),
+    );
+    db.markTaskAssignmentsOrphanReported(orphanAlerts.silentIds);
+    // Only re-arm alerts for workers that are actually back; one that later unregistered
+    // (departedAt) is still gone and must not be reported again when it is purged.
+    const departedAgentIds = new Set(
+      agents.filter((agent) => agent.departedAt != null).map((agent) => agent.id),
+    );
+    const agentIdByAssignmentId = new Map(
+      rawTrackedAssignments.map((assignment) => [assignment.id, assignment.agentId]),
+    );
+    db.clearTaskAssignmentsOrphanReported(
+      orphanAlerts.recoveredIds.filter(
+        (id) => !departedAgentIds.has(agentIdByAssignmentId.get(id) ?? ""),
+      ),
+    );
+    const newOrphanAlertIds = orphanAlerts.reportIds.filter(
+      (id) => !state.warnedOrphanAssignmentIds.has(id),
+    );
+    state.warnedOrphanAssignmentIds = new Set(orphanAlerts.reportIds);
+    ghostRewrite.nonGhostAnomalies.push(...orphanAlerts.lines);
+    ghostRewrite.evaluation.anomalies.push(...orphanAlerts.lines);
+
+    const visibleEvaluation = ghostRewrite.evaluation;
+    const visibleSignature = buildRalphLoopAnomalySignature(visibleEvaluation);
+    const nonGhostSignature = ghostRewrite.nonGhostAnomalies.join("|");
+    const hasOutstandingAnomalies =
+      visibleEvaluation.ghostAgentIds.length > 0 || visibleEvaluation.anomalies.length > 0;
+    const ralphNotifications = buildRalphLoopCycleNotifications(visibleEvaluation, cycleStartedAt);
+    const followUpPrompt =
+      ghostRewrite.newGhostIds.length === 0 &&
+      ghostRewrite.clearedGhostIds.length > 0 &&
+      ghostRewrite.nonGhostAnomalies.length === 0
+        ? null
+        : ralphNotifications.followUpPrompt;
+
     const activeWorkingAgentIds = workloads
       .filter(
         (workload) =>
           workload.id !== selfId &&
           workload.status === "working" &&
+          workload.disconnectedAt == null &&
           !visibleEvaluation.ghostAgentIds.includes(workload.id),
       )
       .map((workload) => workload.id);
-    const activeTrackedAssignmentCount =
-      projectedAssignments.filter(isActiveTrackedAssignment).length;
+    const activeTrackedAssignmentCount = projectedAssignments.filter(
+      (assignment) =>
+        registeredAgentIds.has(assignment.agentId) && isActiveTrackedAssignment(assignment),
+    ).length;
     const activeWorkCount = activeWorkingAgentIds.length + activeTrackedAssignmentCount;
     const snoozeSettings = deps.getSettings?.() ?? {};
     const snoozeStatusBefore = getRalphLoopSnoozeStatus(state, now);
@@ -600,6 +717,7 @@ export async function runRalphLoopCycle(
 
     const shouldWarn =
       ghostRewrite.newGhostIds.length > 0 ||
+      newOrphanAlertIds.length > 0 ||
       (nonGhostSignature.length > 0 && nonGhostSignature !== state.nonGhostSignature);
     const shouldInform =
       ghostRewrite.clearedGhostIds.length > 0 && visibleEvaluation.anomalies.length > 0;
@@ -609,16 +727,18 @@ export async function runRalphLoopCycle(
       followUpPrompt != null &&
       shouldDeliverRalphLoopFollowUp({
         signature: visibleSignature,
-        lastDeliveredSignature: state.followUpSignature,
+        // Undelivered orphan alerts are new by definition, even if the text matches an old one.
+        lastDeliveredSignature: orphanAlerts.reportIds.length > 0 ? "" : state.followUpSignature,
         lastDeliveredAt: state.followUpAt,
         now,
         cooldownMs: DEFAULT_RALPH_LOOP_FOLLOW_UP_COOLDOWN_MS,
         pending: state.followUpPending,
         idle: ctx.isIdle?.() ?? true,
       }) &&
-      (shouldWarn || shouldInform);
+      (shouldWarn || shouldInform || orphanAlerts.reportIds.length > 0);
     if (shouldDeliverFollowUp && followUpPrompt) {
       deps.trySendFollowUp(followUpPrompt, () => {
+        db.markTaskAssignmentsOrphanReported(orphanAlerts.reportIds);
         state.followUpPending = true;
         state.followUpAt = now;
         state.followUpSignature = visibleSignature;

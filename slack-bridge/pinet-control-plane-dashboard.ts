@@ -6,6 +6,8 @@ import {
   DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS,
   filterAgentsForMeshVisibility,
   evaluateRalphLoopCycle,
+  resolveRalphGhostVisibilityWindowMs,
+  type SlackBridgeSettings,
 } from "./helpers.js";
 import { DEFAULT_HEARTBEAT_TIMEOUT_MS } from "./broker/socket-server.js";
 import { HEARTBEAT_INTERVAL_MS } from "./broker/client.js";
@@ -51,6 +53,7 @@ export interface PinetControlPlaneDashboardDeps {
   maintenanceTimerActive: () => boolean;
   getLastMaintenance: () => BrokerMaintenanceResult | null;
   getRalphSnoozeStatus?: () => RalphSnoozeStatus | null;
+  getSettings?: () => SlackBridgeSettings;
 }
 
 export interface PinetControlPlaneDashboard {
@@ -72,7 +75,7 @@ export function createPinetControlPlaneDashboard(
 
     const currentBranch = (await probeGitBranch(process.cwd())) ?? null;
     const nowMs = Date.now();
-    const recentGhostWindowMs = DEFAULT_HEARTBEAT_TIMEOUT_MS * 2;
+    const recentGhostWindowMs = resolveRalphGhostVisibilityWindowMs(deps.getSettings?.() ?? {});
     const workloads = filterAgentsForMeshVisibility(db.getAllAgents(), {
       now: nowMs,
       includeGhosts: true,

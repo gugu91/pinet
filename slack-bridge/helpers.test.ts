@@ -2737,12 +2737,14 @@ describe("evaluateRalphLoopCycle", () => {
           lastSeen: "2026-04-01T00:00:00.000Z",
           lastHeartbeat: "2026-04-01T00:00:00.000Z",
           disconnectedAt: "2026-04-01T00:00:10.000Z",
+          resumableUntil: "2026-04-01T00:00:25.000Z",
           pendingInboxCount: 0,
           ownedThreadCount: 1,
         },
       ],
       {
         now: Date.parse("2026-04-01T00:02:00.000Z"),
+        reconnectGraceMs: 60_000,
         idleWithWorkThresholdMs: 60_000,
         heartbeatTimeoutMs: 15_000,
         heartbeatIntervalMs: 5_000,
@@ -2762,6 +2764,42 @@ describe("evaluateRalphLoopCycle", () => {
     expect(result.anomalies).toContain("broker heartbeat timer is not running");
     expect(result.anomalies).toContain("broker maintenance timer is not running");
     expect(result.anomalies.some((item) => item.includes("expected `main`"))).toBe(true);
+  });
+
+  it("skips departed and hibernating agents and gives lost workers a reconnect grace", () => {
+    // Shape after stale-agent pruning: lease nulled, disconnectedAt kept.
+    const lostWorker = (id: string, lostAt: string) => ({
+      emoji: "👻",
+      name: id,
+      id,
+      status: "idle" as const,
+      metadata: { role: "worker" },
+      lastSeen: lostAt,
+      lastHeartbeat: lostAt,
+      disconnectedAt: lostAt,
+      resumableUntil: null,
+      pendingInboxCount: 0,
+      ownedThreadCount: 0,
+    });
+    const longAgo = "2026-04-01T00:00:00.000Z";
+    const result = evaluateRalphLoopCycle(
+      [
+        { ...lostWorker("departed", longAgo), departedAt: longAgo },
+        { ...lostWorker("hibernated", longAgo), lifecycleState: "hibernated" },
+        lostWorker("reconnecting", "2026-04-01T00:01:00.000Z"),
+        { ...lostWorker("silent", "2026-04-01T00:01:00.000Z"), disconnectedAt: null },
+        lostWorker("lost", longAgo),
+      ],
+      {
+        now: Date.parse("2026-04-01T00:02:00.000Z"),
+        reconnectGraceMs: 90_000,
+        heartbeatTimeoutMs: 15_000,
+        heartbeatIntervalMs: 5_000,
+      },
+    );
+
+    expect(result.ghostAgentIds).toEqual(["lost"]);
+    expect(result.anomalies).toEqual(["ghost agents detected: lost"]);
   });
 
   it("does not flag connected agents as ghosts when only the heartbeat is stale but lastSeen is fresh", () => {

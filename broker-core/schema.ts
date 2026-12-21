@@ -107,6 +107,7 @@ interface AgentRow {
   lane_id: string | null;
   disconnected_at: string | null;
   resumable_until: string | null;
+  departed_at: string | null;
   idle_since: string | null;
   last_activity: string | null;
   lifecycle_state: string;
@@ -172,6 +173,7 @@ interface TaskAssignmentRow {
   repo_name: string | null;
   repo_root: string | null;
   task_kind: string | null;
+  orphan_reported_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -264,6 +266,7 @@ function rowToAgent(row: AgentRow): AgentInfo {
     laneId: row.lane_id,
     disconnectedAt: row.disconnected_at,
     resumableUntil: row.resumable_until,
+    departedAt: row.departed_at,
     idleSince: row.idle_since,
     lastActivity: row.last_activity,
     lifecycleState: row.lifecycle_state as AgentLifecycleState,
@@ -608,6 +611,7 @@ function rowToTaskAssignment(row: TaskAssignmentRow): TaskAssignmentInfo {
     repoName: row.repo_name,
     repoRoot: row.repo_root,
     taskKind: normalizeTaskAssignmentKind(row.task_kind),
+    orphanReportedAt: row.orphan_reported_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -991,7 +995,7 @@ export function defaultDbPath(): string {
 
 export const DEFAULT_RESUMABLE_WINDOW_MS = 15_000;
 export const DEFAULT_DISCONNECTED_PURGE_GRACE_MS = 60 * 60_000;
-export const CURRENT_BROKER_SCHEMA_VERSION = 25;
+export const CURRENT_BROKER_SCHEMA_VERSION = 27;
 
 /**
  * Lifecycle states whose durable identity, inbox, thread ownership, and runtime
@@ -2099,6 +2103,31 @@ function runSchemaMigrations(db: DatabaseSync): void {
         case 25:
           createDocumentTables(db);
           break;
+        case 26:
+          ensureColumn(
+            db,
+            "agents",
+            "departed_at",
+            "ALTER TABLE agents ADD COLUMN departed_at TEXT",
+          );
+          break;
+        case 27:
+          // Partial legacy databases may predate task tracking entirely; nothing to backfill.
+          if (tableExists(db, "task_assignments")) {
+            ensureColumn(
+              db,
+              "task_assignments",
+              "orphan_reported_at",
+              "ALTER TABLE task_assignments ADD COLUMN orphan_reported_at TEXT",
+            );
+            // Rows already orphaned predate lost-worker alerts; treat them as reported so the
+            // upgrade does not replay stale alerts and they stay purgeable.
+            db.prepare(
+              `UPDATE task_assignments SET orphan_reported_at = ?
+               WHERE agent_id NOT IN (SELECT id FROM agents)`,
+            ).run(new Date().toISOString());
+          }
+          break;
         default:
           throw new Error(`Unsupported broker schema migration target: ${nextVersion}`);
       }
@@ -2267,6 +2296,7 @@ export class BrokerDB implements BrokerDBInterface {
          lane_id = excluded.lane_id,
          disconnected_at = NULL,
          resumable_until = NULL,
+         departed_at = NULL,
          idle_since = excluded.idle_since,
          last_activity = NULL`,
     ).run(
@@ -3644,10 +3674,9 @@ export class BrokerDB implements BrokerDBInterface {
       }
       this.requeueUndeliveredMessagesInternal(id, "agent_disconnected");
       db.prepare("DELETE FROM inbox WHERE agent_id = ?").run(id);
-      db.prepare("UPDATE agents SET disconnected_at = ?, resumable_until = NULL WHERE id = ?").run(
-        now,
-        id,
-      );
+      db.prepare(
+        "UPDATE agents SET disconnected_at = ?, resumable_until = NULL, departed_at = ? WHERE id = ?",
+      ).run(now, now, id);
       db.prepare("UPDATE threads SET owner_agent = NULL WHERE owner_agent = ?").run(id);
       if (agent?.parentAgentId) {
         this.notifyParentOfChildExit(agent, "unregistered");
@@ -4258,7 +4287,7 @@ export class BrokerDB implements BrokerDBInterface {
   heartbeatAgent(id: string): void {
     const db = this.getDb();
     db.prepare(
-      "UPDATE agents SET last_heartbeat = ?, disconnected_at = NULL, resumable_until = NULL WHERE id = ?",
+      "UPDATE agents SET last_heartbeat = ?, disconnected_at = NULL, resumable_until = NULL, departed_at = NULL WHERE id = ?",
     ).run(new Date().toISOString(), id);
   }
 
@@ -5263,6 +5292,7 @@ export class BrokerDB implements BrokerDBInterface {
            repo_name = ?,
            repo_root = ?,
            task_kind = ?,
+           orphan_reported_at = NULL,
            updated_at = ?
        WHERE id = ?`,
     ).run(
@@ -5291,14 +5321,38 @@ export class BrokerDB implements BrokerDBInterface {
 
   /**
    * Assignments are keyed by agent id. A worker that reconnects after its row was purged
-   * registers a fresh id, so a purged agent's assignments can only go stale. This runs every
-   * pass rather than only after a purge, so rows orphaned before this fix also get cleared.
+   * registers a fresh id, so a purged agent's assignments can only go stale. Unfinished rows are
+   * kept until RALPH has reported them (`orphan_reported_at`), so a lost worker's work is always
+   * surfaced before its tracking disappears.
    */
   deleteOrphanedTaskAssignments(): number {
     const result = this.getDb()
-      .prepare("DELETE FROM task_assignments WHERE agent_id NOT IN (SELECT id FROM agents)")
+      .prepare(
+        `DELETE FROM task_assignments
+         WHERE agent_id NOT IN (SELECT id FROM agents)
+           AND (orphan_reported_at IS NOT NULL OR status IN ('pr_merged', 'pr_closed'))`,
+      )
       .run();
     return Number(result.changes);
+  }
+
+  clearTaskAssignmentsOrphanReported(ids: readonly number[]): void {
+    const clear = this.getDb().prepare(
+      "UPDATE task_assignments SET orphan_reported_at = NULL WHERE id = ?",
+    );
+    for (const id of ids) {
+      clear.run(id);
+    }
+  }
+
+  markTaskAssignmentsOrphanReported(ids: readonly number[]): void {
+    const mark = this.getDb().prepare(
+      "UPDATE task_assignments SET orphan_reported_at = ? WHERE id = ? AND orphan_reported_at IS NULL",
+    );
+    const now = new Date().toISOString();
+    for (const id of ids) {
+      mark.run(now, id);
+    }
   }
 
   listTaskAssignments(): TaskAssignmentInfo[] {

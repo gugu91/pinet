@@ -1749,6 +1749,66 @@ describe("BrokerDB message sync identity", () => {
     }
   });
 
+  it("adds the departed_at agent column when migrating a v25 broker database", () => {
+    const { db, dir } = createDb();
+    cleanupDirs.push(dir);
+    const dbPath = path.join(dir, "broker.db");
+    db.close();
+
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        ALTER TABLE agents DROP COLUMN departed_at;
+        PRAGMA user_version = 25;
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new BrokerDB(dbPath);
+    try {
+      upgraded.initialize();
+      upgraded.registerAgent("leaver", "Leaver", "👋", 1);
+      upgraded.unregisterAgent("leaver");
+      expect(upgraded.getAgentById("leaver")?.departedAt).toEqual(expect.any(String));
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("marks pre-existing orphaned assignments as reported when migrating to v27", () => {
+    const { db, dir } = createDb();
+    cleanupDirs.push(dir);
+    const dbPath = path.join(dir, "broker.db");
+    db.registerAgent("live", "Live", "🟢", 1);
+    db.recordTaskAssignment("live", 1, null, "a2a:live", null);
+    db.recordTaskAssignment("long-gone", 2, null, "a2a:gone", null);
+    db.close();
+
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        ALTER TABLE task_assignments DROP COLUMN orphan_reported_at;
+        PRAGMA user_version = 26;
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new BrokerDB(dbPath);
+    try {
+      upgraded.initialize();
+      const byIssue = new Map(
+        upgraded.listTaskAssignments().map((assignment) => [assignment.issueNumber, assignment]),
+      );
+      expect(byIssue.get(1)?.orphanReportedAt).toBeNull();
+      expect(byIssue.get(2)?.orphanReportedAt).toEqual(expect.any(String));
+      expect(upgraded.deleteOrphanedTaskAssignments()).toBe(1);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("persists document ownership, aliases, and deduplicated subscriptions", () => {
     const { db, dir } = createDb();
     cleanupDirs.push(dir);

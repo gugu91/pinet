@@ -1671,6 +1671,13 @@ export const DEFAULT_RALPH_LOOP_IDLE_WITH_WORK_THRESHOLD_MS = 60_000;
 export const DEFAULT_RALPH_LOOP_NUDGE_COOLDOWN_MS = 5 * 60_000;
 export const DEFAULT_RALPH_LOOP_FOLLOW_UP_COOLDOWN_MS = 60_000;
 export const DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS = 5 * 60_000;
+/**
+ * How long a lost worker gets to reconnect before RALPH flags it as a ghost, counted from
+ * `disconnectedAt` (set at socket close or stale-heartbeat prune). The broker client retries
+ * with backoff capped at 30s, so this allows several attempts.
+ */
+// agent-default (not a user rule): 2026-12-21
+export const DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS = 2 * 60_000;
 export const MIN_RALPH_LOOP_INTERVAL_MS = 1_000;
 export const MAX_RALPH_LOOP_INTERVAL_MS = 2_147_483_647;
 export const DEFAULT_RALPH_SNOOZE_DURATION_MS = 30 * 60_000;
@@ -1678,6 +1685,14 @@ export const MIN_RALPH_SNOOZE_DURATION_MS = 60_000;
 export const MAX_RALPH_SNOOZE_DURATION_MS = 24 * 60 * 60_000;
 export const DEFAULT_RALPH_SNOOZE_AFTER_EMPTY_CYCLES = 0;
 export const MAX_RALPH_SNOOZE_AFTER_EMPTY_CYCLES = 100;
+
+/**
+ * Keep lost workers visible for one full RALPH cycle after their reconnect grace runs out, so
+ * every real ghost is seen at least once by the loop and by dashboard snapshots.
+ */
+export function resolveRalphGhostVisibilityWindowMs(settings: SlackBridgeSettings = {}): number {
+  return DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS + resolveRalphLoopIntervalMs(settings);
+}
 
 export function resolveRalphLoopIntervalMs(settings: SlackBridgeSettings = {}): number {
   const configured = settings.ralphLoopIntervalMs;
@@ -1723,6 +1738,8 @@ export function resolveRalphSnoozeAfterEmptyCycles(settings: SlackBridgeSettings
 
 export interface RalphLoopAgentWorkload extends AgentVisibilityInput {
   lastSeen?: string;
+  departedAt?: string | null;
+  lifecycleState?: string;
   pendingInboxCount: number;
   ownedThreadCount: number;
 }
@@ -1730,6 +1747,7 @@ export interface RalphLoopAgentWorkload extends AgentVisibilityInput {
 export interface RalphLoopEvaluationOptions extends AgentVisibilityOptions {
   idleWithWorkThresholdMs?: number;
   stuckWorkingThresholdMs?: number;
+  reconnectGraceMs?: number;
   pendingBacklogCount?: number;
   currentBranch?: string | null;
   expectedMainBranch?: string;
@@ -1763,6 +1781,7 @@ export function evaluateRalphLoopCycle(
     options.idleWithWorkThresholdMs ?? DEFAULT_RALPH_LOOP_IDLE_WITH_WORK_THRESHOLD_MS;
   const stuckWorkingThresholdMs =
     options.stuckWorkingThresholdMs ?? DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS;
+  const reconnectGraceMs = options.reconnectGraceMs ?? DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS;
   const pendingBacklogCount = options.pendingBacklogCount ?? 0;
   const expectedMainBranch = options.expectedMainBranch ?? "main";
   const brokerAgentId = options.brokerAgentId;
@@ -1784,9 +1803,23 @@ export function evaluateRalphLoopCycle(
       continue;
     }
 
+    // Agents that unregistered on purpose, or are parked by hibernation, are not lost.
+    // `reap-candidate` stays reportable: a quarantined agent needs an operator.
+    if (
+      workload.departedAt != null ||
+      workload.lifecycleState === "hibernating" ||
+      workload.lifecycleState === "hibernated" ||
+      workload.lifecycleState === "waking"
+    ) {
+      continue;
+    }
+
     const display = buildAgentDisplayInfo(workload, options);
     if (display.health === "ghost") {
-      ghostAgentIds.push(workload.id);
+      const lostSinceMs = parseIsoMs(workload.disconnectedAt) ?? parseIsoMs(workload.lastHeartbeat);
+      if (lostSinceMs == null || nowMs - lostSinceMs >= reconnectGraceMs) {
+        ghostAgentIds.push(workload.id);
+      }
       continue;
     }
 

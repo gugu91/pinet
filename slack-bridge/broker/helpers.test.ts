@@ -816,13 +816,15 @@ describe("BrokerDB", () => {
     expect(updated[0].prNumber).toBe(201);
   });
 
-  it("deletes task assignments once their agent is purged from the registry", () => {
+  it("deletes a purged agent's assignments only once they are finished or reported", () => {
     db.registerAgent("live", "Live", "🟢", 1);
     db.registerAgent("resumable", "Resumable", "🟡", 2);
     db.registerAgent("gone", "Gone", "⚪️", 3);
     db.recordTaskAssignment("live", 1, null, "a2a:broker:live", null);
     db.recordTaskAssignment("resumable", 2, null, "a2a:broker:resumable", null);
-    db.recordTaskAssignment("gone", 3, null, "a2a:broker:gone", null);
+    const unfinished = db.recordTaskAssignment("gone", 3, null, "a2a:broker:gone", null);
+    const merged = db.recordTaskAssignment("gone", 4, null, "a2a:broker:gone", null);
+    db.updateTaskAssignmentProgress(merged.id, "pr_merged", 40);
     db.disconnectAgent("resumable", 60_000);
     db.unregisterAgent("gone");
 
@@ -833,9 +835,29 @@ describe("BrokerDB", () => {
     expect(
       db
         .listTaskAssignments()
-        .map((assignment) => assignment.agentId)
+        .map((assignment) => assignment.issueNumber)
         .sort(),
-    ).toEqual(["live", "resumable"]);
+    ).toEqual([1, 2, 3]);
+
+    db.markTaskAssignmentsOrphanReported([unfinished.id]);
+    expect(db.deleteOrphanedTaskAssignments()).toBe(1);
+    expect(
+      db
+        .listTaskAssignments()
+        .map((assignment) => assignment.issueNumber)
+        .sort(),
+    ).toEqual([1, 2]);
+  });
+
+  it("clears the orphan-reported mark when an issue is assigned again", () => {
+    db.registerAgent("worker-1", "Worker", "🐎", 1);
+    const first = db.recordTaskAssignment("worker-1", 7, null, "a2a:broker:worker-1", null);
+    db.markTaskAssignmentsOrphanReported([first.id]);
+    expect(db.listTaskAssignments()[0].orphanReportedAt).toEqual(expect.any(String));
+
+    db.registerAgent("worker-2", "Worker 2", "🦎", 2);
+    db.recordTaskAssignment("worker-2", 7, null, "a2a:broker:worker-2", null);
+    expect(db.listTaskAssignments()[0].orphanReportedAt).toBeNull();
   });
 
   it("does not reset tracked progress when the broker sends a reminder on the same branch", () => {
@@ -1249,6 +1271,20 @@ describe("BrokerDB", () => {
     expect(db.getAgents()).toEqual([]);
     expect(db.getThread("t1")?.ownerAgent).toBeNull();
     expect(db.getAgentById("a1")).not.toBeNull();
+  });
+
+  it("marks a clean unregister as departed and clears the mark when the agent returns", () => {
+    db.registerAgent("leaver", "Leaver", "👋", 1, undefined, "host:session:/tmp/leaver");
+    db.registerAgent("dropped", "Dropped", "📉", 2);
+    db.unregisterAgent("leaver");
+    db.disconnectAgent("dropped", 0);
+    db.pruneStaleAgents(0);
+
+    expect(db.getAgentById("leaver")?.departedAt).toEqual(expect.any(String));
+    expect(db.getAgentById("dropped")?.departedAt).toBeNull();
+
+    db.registerAgent("leaver", "Leaver", "👋", 3, undefined, "host:session:/tmp/leaver");
+    expect(db.getAgentById("leaver")?.departedAt).toBeNull();
   });
 
   it("purgeDisconnectedAgents waits for the grace window before deleting ghosts", () => {
