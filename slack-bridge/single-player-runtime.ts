@@ -6,7 +6,7 @@ import {
   type ReactionCommandTemplate,
 } from "./reaction-triggers.js";
 import type { SlackInteractiveInboxEvent } from "./slack-block-kit.js";
-import { agentSessionStoppedThreadKey } from "./slack-code-channels.js";
+import { agentSessionStoppedThreadKey, resolveSlackReplyThreadTs } from "./slack-code-channels.js";
 import type { SlackToolsThreadContextPort } from "./slack-tools.js";
 import {
   buildSlackThreadRuntimeScope,
@@ -385,9 +385,10 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
     }
 
     if (!deps.isUserAllowed(userId)) {
+      const replyThreadTs = resolveSlackReplyThreadTs(channel, threadTs);
       await deps.slack("chat.postMessage", deps.getBotToken(), {
         channel,
-        thread_ts: threadTs,
+        ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}),
         text: "Sorry, I can only respond to authorized users. Please contact an admin if you need access.",
       });
       return;

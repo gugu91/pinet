@@ -65,6 +65,15 @@ channelId)`, which tracks and claims the key for the creating agent (broker DB c
   for allowlisted users on owned/authorised threads. Because the event subscription turns
   on the stop button everywhere Pinet sets `processing`, ordinary Pinet threads get the same
   handling (unit-tested; only the code channel path was exercised live).
+- **Ownership enforcement (#855).** Top-level posts and code channel session calls carry no
+  `thread_ts`, so the broker's pre-send ownership check now falls back to the channel key:
+  a follower cannot `chat.postMessage` into, or call `agents.sessions.*` /
+  `agents.conversations.*` (other than `create`) on, a code channel another agent owns.
+  Ordinary channels without an owned key are unaffected.
+- **No channel key leaks to Slack as `thread_ts`.** `upload`, `schedule` and the
+  single-player unauthorised-user reply drop it; `react` needs an explicit message
+  `timestamp`; `read_channel` reads history; `export` points at `read_channel`. The
+  mixed-participant mention guard does not apply inside code channels.
 - **Read.** `slack read thread_ts=<channelId>` reads channel history (chronological) instead
   of `conversations.replies`.
 - **Tool surface.** One cold dispatcher action, `slack` `code_channel`, with
@@ -113,6 +122,10 @@ traffic was diverted from the running broker.
   `setCanvasContent`) and `code_channel_action` events are not wired up yet.
 - PR tabs need the Slack Code GitHub App connected; until then `setView` may warn
   `github_not_connected` and a diff view is the fallback.
+- A reply clears the session status to `active`, so `op=status status=suspended` lasts only
+  until the agent's next message. Archiving does not release the Pinet claim on the key.
+- The stop button is not separately configurable: any allowlisted user can stop an owned
+  session (same bar as messages in that session).
 - No automatic decision to open a channel: the agent decides, guided by the skill text.
 - Thread status still uses `assistant.threads.setStatus` (via Slack's compatibility bridge)
   for normal threads, to keep #754's loading copy; migrating it to `agents.sessions.*` and

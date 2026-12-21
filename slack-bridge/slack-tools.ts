@@ -2128,6 +2128,11 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
 
       const reactionName = normalizeReactionName(params.emoji);
       const channelId = await resolveReactionChannel(params.thread_ts, params.channel);
+      if (!params.timestamp && isCodeChannelThreadKey(channelId, params.thread_ts)) {
+        throw new Error(
+          "thread_ts is a code channel session, not a message. Pass timestamp of the message to react to.",
+        );
+      }
 
       await slack("reactions.add", getBotToken(), {
         channel: channelId,
@@ -2208,7 +2213,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       const { fileId, response } = await performSlackUpload({
         upload,
         channelId,
-        threadTs: params.thread_ts,
+        threadTs: resolveSlackReplyThreadTs(channelId, params.thread_ts),
         slack,
         token: getBotToken(),
       });
@@ -2298,7 +2303,9 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         params.file_id,
         {
           ...(channelId ? { channelId } : {}),
-          ...(params.thread_ts ? { threadTs: params.thread_ts } : {}),
+          ...(params.thread_ts && channelId && !isCodeChannelThreadKey(channelId, params.thread_ts)
+            ? { threadTs: params.thread_ts }
+            : {}),
           ...(params.message_ts ? { messageTs: params.message_ts } : {}),
         },
         { slack, token: getBotToken() },
@@ -2674,6 +2681,11 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       );
 
       const channelId = await resolveSlackTargetChannel(params.thread_ts, params.channel);
+      if (isCodeChannelThreadKey(channelId, params.thread_ts)) {
+        throw new Error(
+          "export reads one thread; for a code channel session use read_channel with the channel ID.",
+        );
+      }
       const oldestTs = params.oldest?.trim()
         ? parseSlackExportBoundaryTs(params.oldest)
         : undefined;
@@ -2867,7 +2879,10 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       const response = await slack(request.method, getBotToken(), request.body);
 
       if (params.op === "create") {
-        const channelId = response.channel_id as string;
+        const channelId = response.channel_id;
+        if (typeof channelId !== "string" || !channelId) {
+          throw new Error("agents.conversations.create returned no channel_id.");
+        }
         // Claim the channel as this agent's session so its messages route here.
         noteThreadReply(channelId, channelId);
         return {
@@ -3534,8 +3549,9 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         text,
         post_at: postAt,
       };
-      if (params.thread_ts) {
-        body.thread_ts = params.thread_ts;
+      const scheduleThreadTs = resolveSlackReplyThreadTs(channelId, params.thread_ts);
+      if (scheduleThreadTs) {
+        body.thread_ts = scheduleThreadTs;
       }
 
       const response = await slack("chat.scheduleMessage", getBotToken(), body);
@@ -3588,7 +3604,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       const limit = params.limit ?? 20;
 
       let messages: Record<string, unknown>[];
-      if (params.thread_ts) {
+      if (params.thread_ts && !isCodeChannelThreadKey(channelId, params.thread_ts)) {
         const response = await slack("conversations.replies", getBotToken(), {
           channel: channelId,
           ts: params.thread_ts,

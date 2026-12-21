@@ -3973,6 +3973,33 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     expect(calls.map((call) => call.method)).not.toContain("assistant.threads.setStatus");
   });
 
+  it("does not demand mentions in code channel threads under the mixed-participant guard", async () => {
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+      isKnownThread: (key) => key === "C_CODE",
+      isPinetOwnedThread: (key, channelId) => key === "C_CODE" && channelId === "C_CODE",
+      ingressGuard: { requireMention: { mixedParticipantThreads: { enabled: true } } },
+    });
+    const handler = vi.fn();
+    adapter.onInbound(handler);
+
+    await Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+      {
+        type: "message",
+        user: "U1",
+        text: "and this",
+        channel: "C_CODE",
+        thread_ts: "5.1",
+        ts: "5.2",
+      },
+    ]);
+
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ threadId: "C_CODE" }));
+    expect(calls.map((call) => call.method)).not.toContain("conversations.replies");
+  });
+
   it("turns the Slack stop button into an interrupt for an owned thread and leaves processing", async () => {
     const adapter = new SlackAdapter({
       botToken: "xoxb-test",

@@ -300,12 +300,14 @@ export interface AgentSessionStoppedEventDto {
 export function parseAgentSessionStopped(
   evt: AgentSessionStoppedEventDto,
 ): AgentSessionStoppedEvent | null {
-  if (!evt.channel || !evt.user || !evt.event_ts) return null;
+  if (typeof evt.channel !== "string" || !evt.channel) return null;
+  if (typeof evt.user !== "string" || !evt.user) return null;
+  if (typeof evt.event_ts !== "string" || !evt.event_ts) return null;
   return {
     channel: evt.channel,
     userId: evt.user,
     eventTs: evt.event_ts,
-    ...(evt.thread_ts ? { threadTs: evt.thread_ts } : {}),
+    ...(typeof evt.thread_ts === "string" && evt.thread_ts ? { threadTs: evt.thread_ts } : {}),
   };
 }
 

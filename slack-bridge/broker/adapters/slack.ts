@@ -46,6 +46,7 @@ import {
 import { renderMarkdownForSlackMrkdwn } from "../../slack-markdown.js";
 import {
   agentSessionStoppedThreadKey,
+  isCodeChannelThreadKey,
   resolveSlackReplyThreadTs,
   type AgentSessionStoppedEvent,
 } from "../../slack-code-channels.js";
@@ -738,6 +739,8 @@ export class SlackAdapter implements MessageAdapter {
     if (!config?.enabled || input.isDM || typeof input.evt.thread_ts !== "string") {
       return false;
     }
+    // Code channels are agent sessions where Slack expects replies without mentions.
+    if (isCodeChannelThreadKey(input.channel, input.threadTs)) return false;
 
     if (!this.isPinetOwnedThreadForIngressGuard(input.threadTs, input.channel)) {
       return false;

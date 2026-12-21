@@ -2329,6 +2329,27 @@ describe("registerSlackTools", () => {
     expect(post?.[2]).not.toHaveProperty("thread_ts");
   });
 
+  it("never sends a code channel key to Slack as a thread_ts", async () => {
+    const { slack, tools, setResolveThreadChannel } = setup();
+    setResolveThreadChannel(async () => "C_CODE");
+
+    await tools.get("slack_schedule")!.execute("tool-code-sched", {
+      thread_ts: "C_CODE",
+      text: "nudge",
+      delay: "10m",
+    });
+    const scheduled = slack.mock.calls.find(([method]) => method === "chat.scheduleMessage");
+    expect(scheduled?.[2]).toMatchObject({ channel: "C_CODE" });
+    expect(scheduled?.[2]).not.toHaveProperty("thread_ts");
+
+    await expect(
+      tools.get("slack_react")!.execute("tool-code-react", { thread_ts: "C_CODE", emoji: "eyes" }),
+    ).rejects.toThrow(/timestamp/);
+    await expect(
+      tools.get("slack_export")!.execute("tool-code-export", { thread_ts: "C_CODE" }),
+    ).rejects.toThrow(/read_channel/);
+  });
+
   it("reads a code channel session from channel history in chronological order", async () => {
     const { slack, tools, setResolveThreadChannel } = setup();
     setResolveThreadChannel(async () => "C_CODE");
