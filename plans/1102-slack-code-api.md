@@ -77,10 +77,22 @@ channelId)`, which tracks and claims the key for the creating agent (broker DB c
 - **Read.** `slack read thread_ts=<channelId>` reads channel history (chronological) instead
   of `conversations.replies`.
 - **Tool surface.** One cold dispatcher action, `slack` `code_channel`, with
-  `op=create|info|status|rename|context|view|remove_view|archive`. Request building and
+  `op=create|info|status|rename|context|view|remove_view|canvas_read|canvas_write|archive`.
+  Request building and
   validation live in `slack-code-channels.ts`. Recipe and "when to open a channel"
   guidance live in the lazily loaded `slack-bridge` skill, not the hot prompt. Guardrail
   name: `slack:code_channel` (a write tool).
+- **Adoption.** A mention in a channel Pinet does not track triggers one cached
+  `conversations.info`. If it is an open code channel whose session agents include Pinet's
+  bot (`record_type === "agent_channel"`, `agent_session.encoded_agent_bot_user_ids`), the
+  message is keyed by the channel ID, so the broker assigns it like any new mention and the
+  assignee owns the session. This covers channels users start from Slack's own code channel
+  UI. A failed lookup falls back to ordinary mention routing.
+- **Plan canvases.** `canvas_read` (`agents.conversations.getCanvas`) returns the markdown
+  plus comment threads; `canvas_write` (`setCanvasContent`) sends the whole document and
+  Slack applies section diffs, so comments on unchanged sections survive. The canvas is
+  created with the existing `canvas_create` and attached with `op=view type=canvas
+access_level=comment`.
 
 Opt-in: nothing changes for existing threads until an agent opens a code channel. The only
 always-on effect is the stop button on processing sessions, which now interrupts the turn.
@@ -114,12 +126,19 @@ traffic was diverted from the running broker.
 - Threaded replies inside a code channel are routed to the channel session and answered
   top-level; Pinet does not keep per-thread sub-sessions there (Slack forbids separate
   sessions in a code channel's threads anyway).
-- Code channels the agent did not create (opened from Slack's own UI or another app) are
-  not auto-adopted; a mention there routes as an ordinary channel mention.
+- `canvas_write` must start from the `canvas_read` markdown, which begins with the canvas
+  title as an H1. A document without it was diffed into a scrambled section order in the
+  live test. Free workspaces cannot create standalone canvases; use a channel canvas.
+- Canvas comments are read on demand (`canvas_read`); Pinet does not yet wake an agent when
+  a comment is posted.
+- Adoption needs a mention: un-mentioned messages in a code channel Pinet has not yet
+  adopted are ignored, as before.
 - `slack_send` through the broker does not return the posted `ts`, so use `post_channel` for
   the summary message whose `ts` goes to `op=archive`.
-- Agent slash commands (`setCommands`), canvas content APIs (`getCanvas`,
-  `setCanvasContent`) and `code_channel_action` events are not wired up yet.
+- Agent slash commands (`setCommands`) and context-bar action events are not wired up:
+  Pinet agents take plain-language requests, so commands would mostly be shortcuts.
+- `op=view` passes string/boolean fields only, so `block_kit` views (which need a `blocks`
+  array) are not supported yet.
 - PR tabs need the Slack Code GitHub App connected; until then `setView` may warn
   `github_not_connected` and a diff view is the fallback.
 - A reply clears the session status to `active`, so `op=status status=suspended` lasts only
@@ -135,5 +154,5 @@ traffic was diverted from the running broker.
 
 - Lane-integrated code channels (broker opens one per lane/PR, maps PR tabs).
 - Migrate thread status to `agents.sessions.setStatus` and switch to `agent_view`.
-- Adopt existing code channels on mention via `conversations.info`
-  (`properties.record_channel.record_type === "agent_channel"`).
+- Per-agent display identity via `chat:write.customize` (`username`/`icon_emoji` on posts
+  and session status).

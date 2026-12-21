@@ -6,7 +6,13 @@ import {
   type ReactionCommandTemplate,
 } from "./reaction-triggers.js";
 import type { SlackInteractiveInboxEvent } from "./slack-block-kit.js";
-import { agentSessionStoppedThreadKey, resolveSlackReplyThreadTs } from "./slack-code-channels.js";
+import {
+  agentSessionStoppedThreadKey,
+  resolveCodeChannelAdoption,
+  resolveSlackReplyThreadTs,
+  type SlackConversationInfoDto,
+} from "./slack-code-channels.js";
+import { TtlCache } from "./ttl-cache.js";
 import type { SlackToolsThreadContextPort } from "./slack-tools.js";
 import {
   buildSlackThreadRuntimeScope,
@@ -114,6 +120,10 @@ type SinglePlayerThreadOwnershipResult = "continue" | "skip" | "shutdown";
 export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): SinglePlayerRuntime {
   let slackSocket: SlackSocketModeClient | null = null;
   let shuttingDown = false;
+  const codeChannelAdoption = new TtlCache<string, boolean>({
+    maxSize: 1000,
+    ttlMs: 10 * 60 * 1000, // agent-default (not a user rule): 2026-12-21
+  });
 
   function getCurrentBotUserId(): string | null {
     return slackSocket?.getBotUserId() ?? deps.getBotUserId();
@@ -376,8 +386,23 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
     const classified = classifyMessage(evt, getCurrentBotUserId(), new Set(threads.keys()));
     if (!classified.relevant) return;
 
-    const { threadTs, channel, userId, text, isDM, isChannelMention, messageTs, metadata } =
-      classified;
+    const { channel, userId, text, isDM, isChannelMention, messageTs, metadata } = classified;
+
+    // A mention inside a code channel Pinet did not create starts a channel session (#1102).
+    const threadTs =
+      isChannelMention &&
+      deps.isUserAllowed(userId) &&
+      (await resolveCodeChannelAdoption({
+        channel,
+        botUserId: getCurrentBotUserId(),
+        cache: codeChannelAdoption,
+        lookup: async (channelId) =>
+          (await deps.slack("conversations.info", deps.getBotToken(), {
+            channel: channelId,
+          })) as SlackConversationInfoDto,
+      }))
+        ? channel
+        : classified.threadTs;
 
     const ownership = await ensureLocalThreadOwnership(channel, threadTs);
     if (ownership !== "continue") {

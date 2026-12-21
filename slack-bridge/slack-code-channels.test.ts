@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   agentSessionStoppedThreadKey,
+  isAdoptableCodeChannel,
+  parseCodeChannelCanvas,
+  resolveCodeChannelAdoption,
   buildCodeChannelRequest,
   parseAgentSessionStopped,
   parseCodeChannelInfo,
@@ -126,7 +129,11 @@ describe("parseCodeChannelInfo", () => {
               agent_session_views: [{ view_id: "code", type: "diff" }],
               pr_status: "draft",
             },
-            agent_session: { status: "active", title: "Fix it" },
+            agent_session: {
+              status: "active",
+              title: "Fix it",
+              encoded_agent_bot_user_ids: ["U_BOT"],
+            },
           },
         },
       }),
@@ -140,6 +147,7 @@ describe("parseCodeChannelInfo", () => {
       contextBarItems: [{ key: "repo", label: "o/r", icon: "folder" }],
       views: [{ viewId: "code", type: "diff" }],
       prStatus: "draft",
+      agentBotUserIds: ["U_BOT"],
     });
   });
 
@@ -169,5 +177,103 @@ describe("parseAgentSessionStopped", () => {
     expect(parseAgentSessionStopped({ user: "U1", event_ts: "1" })).toBeNull();
     expect(parseAgentSessionStopped({ channel: "C1", event_ts: "1" })).toBeNull();
     expect(parseAgentSessionStopped({ channel: "C1", user: "U1" })).toBeNull();
+  });
+});
+
+describe("code channel adoption", () => {
+  const codeChannel = (agents: string[], archived = false) => ({
+    channel: {
+      id: "C1",
+      is_archived: archived,
+      properties: {
+        record_channel: { record_type: "agent_channel" },
+        agent_session: { encoded_agent_bot_user_ids: agents },
+      },
+    },
+  });
+
+  it("adopts open code channels where this bot is a session agent", () => {
+    expect(isAdoptableCodeChannel(parseCodeChannelInfo(codeChannel(["U_BOT"])), "U_BOT")).toBe(
+      true,
+    );
+    expect(isAdoptableCodeChannel(parseCodeChannelInfo(codeChannel(["U_OTHER"])), "U_BOT")).toBe(
+      false,
+    );
+    expect(
+      isAdoptableCodeChannel(parseCodeChannelInfo(codeChannel(["U_BOT"], true)), "U_BOT"),
+    ).toBe(false);
+    expect(isAdoptableCodeChannel(parseCodeChannelInfo({ channel: { id: "C2" } }), "U_BOT")).toBe(
+      false,
+    );
+  });
+
+  it("caches lookups and does not cache failures", async () => {
+    const cache = new Map<string, boolean>();
+    const lookup = vi.fn(async () => codeChannel(["U_BOT"]));
+    const input = { channel: "C1", botUserId: "U_BOT", cache, lookup };
+    expect(await resolveCodeChannelAdoption(input)).toBe(true);
+    expect(await resolveCodeChannelAdoption(input)).toBe(true);
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    const failing = vi.fn(async () => {
+      throw new Error("Slack conversations.info: channel_not_found");
+    });
+    expect(await resolveCodeChannelAdoption({ ...input, channel: "C9", lookup: failing })).toBe(
+      false,
+    );
+    expect(cache.has("C9")).toBe(false);
+  });
+});
+
+describe("code channel canvases", () => {
+  it("reads and writes the attached canvas by channel and canvas_id", () => {
+    expect(buildCodeChannelRequest({ op: "canvas_read", channel: "C1", canvas_id: "F1" })).toEqual({
+      method: "agents.conversations.getCanvas",
+      body: { channel: "C1", canvas_id: "F1" },
+    });
+    expect(
+      buildCodeChannelRequest({
+        op: "canvas_write",
+        channel: "C1",
+        canvas_id: "F1",
+        content: "# P",
+      }),
+    ).toEqual({
+      method: "agents.conversations.setCanvasContent",
+      body: { channel: "C1", canvas_id: "F1", content: "# P" },
+    });
+    expect(() => buildCodeChannelRequest({ op: "canvas_read", channel: "C1" })).toThrow(
+      /canvas_id/,
+    );
+    expect(() =>
+      buildCodeChannelRequest({ op: "canvas_write", channel: "C1", canvas_id: "F1" }),
+    ).toThrow(/content/);
+  });
+
+  it("parses canvas content and comment threads", () => {
+    expect(
+      parseCodeChannelCanvas({
+        canvas_id: "F1",
+        title: "Plan",
+        content: "# Plan",
+        comments: [
+          { id: "An1", user_id: "U1", text: "Later?", quoted_text: "1. Step", replies: [{}] },
+        ],
+      }),
+    ).toEqual({
+      canvasId: "F1",
+      title: "Plan",
+      content: "# Plan",
+      comments: [
+        {
+          id: "An1",
+          userId: "U1",
+          text: "Later?",
+          quotedText: "1. Step",
+          isResolved: false,
+          replyCount: 1,
+        },
+      ],
+    });
   });
 });

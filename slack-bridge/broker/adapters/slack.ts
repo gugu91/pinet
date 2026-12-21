@@ -47,8 +47,10 @@ import { renderMarkdownForSlackMrkdwn } from "../../slack-markdown.js";
 import {
   agentSessionStoppedThreadKey,
   isCodeChannelThreadKey,
+  resolveCodeChannelAdoption,
   resolveSlackReplyThreadTs,
   type AgentSessionStoppedEvent,
+  type SlackConversationInfoDto,
 } from "../../slack-code-channels.js";
 import { performSlackUploads, prepareSlackUpload } from "../../slack-upload.js";
 import type {
@@ -140,6 +142,10 @@ export class SlackAdapter implements MessageAdapter {
   private readonly reactionCommands: Map<string, { action: string; prompt: string }>;
 
   private readonly threads: TtlCache<string, SlackThreadInfo>;
+  private readonly codeChannelAdoption = new TtlCache<string, boolean>({
+    maxSize: 1000,
+    ttlMs: 10 * 60 * 1000, // agent-default (not a user rule): 2026-12-21
+  });
   private readonly userNames = new TtlCache<string, string>({
     maxSize: 2000,
     ttlMs: 60 * 60 * 1000,
@@ -841,12 +847,27 @@ export class SlackAdapter implements MessageAdapter {
     );
     if (!classified.relevant) return;
 
-    const { threadTs, channel, userId, text, isDM, isChannelMention, messageTs, metadata } =
-      classified;
+    const { channel, userId, text, isDM, isChannelMention, messageTs, metadata } = classified;
 
     // Check the allowlist before recording any thread state so unauthorized
     // traffic can never mint known-thread/affinity side effects (#812).
     if (!isSlackUserAllowed(this.allowlist, userId)) return;
+
+    // A mention inside a code channel Pinet did not create starts a channel session (#1102).
+    const threadTs =
+      isChannelMention &&
+      (await resolveCodeChannelAdoption({
+        channel,
+        botUserId: this.botUserId,
+        cache: this.codeChannelAdoption,
+        lookup: async (channelId) =>
+          (await this.callSlack("conversations.info", this.config.botToken, {
+            channel: channelId,
+          })) as SlackConversationInfoDto,
+      }))
+        ? channel
+        : classified.threadTs;
+    if (this.shuttingDown) return;
 
     if (
       isDM &&

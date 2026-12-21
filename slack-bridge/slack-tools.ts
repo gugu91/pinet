@@ -45,7 +45,9 @@ import {
   CODE_CHANNEL_PR_STATUSES,
   CODE_CHANNEL_SESSION_STATUSES,
   isCodeChannelThreadKey,
+  parseCodeChannelCanvas,
   parseCodeChannelInfo,
+  type SlackCodeChannelCanvasDto,
   type SlackConversationInfoDto,
   resolveSlackReplyThreadTs,
 } from "./slack-code-channels.js";
@@ -2795,7 +2797,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     name: "slack_code_channel",
     label: "Slack Code Channel",
     description:
-      "Manage a Slack Code channel: a dedicated channel that is one agent session. op=create opens one (from the current Slack thread when thread_ts is given) and makes this agent its owner; inbound channel messages then arrive with thread_ts=<channel ID>, and slack_send with that thread_ts posts top-level. Other ops: info, status, rename, context (context bar/PR status), view (diff/html/block_kit/canvas/list/pull_request tab), remove_view, archive.",
+      "Manage a Slack Code channel: a dedicated channel that is one agent session. op=create opens one (from the current Slack thread when thread_ts is given) and makes this agent its owner; inbound channel messages then arrive with thread_ts=<channel ID>, and slack_send with that thread_ts posts top-level. Other ops: info, status, rename, context (context bar/PR status), view (diff/html/block_kit/canvas/list/pull_request tab), remove_view, canvas_read/canvas_write (comment-preserving plan canvas), archive.",
     promptSnippet:
       "Open and drive a Slack Code channel for multi-step work: create, status, context bar, view tabs, archive.",
     parameters: Type.Object({
@@ -2857,6 +2859,18 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       view_id: Type.Optional(
         Type.String({ description: "remove_view: view ID (the Code tab diff is 'code')." }),
       ),
+      canvas_id: Type.Optional(
+        Type.String({ description: "canvas_read/canvas_write: canvas attached as a view." }),
+      ),
+      content: Type.Optional(
+        Type.String({
+          description:
+            "canvas_write: full markdown document; unchanged sections keep their comment threads.",
+        }),
+      ),
+      include_resolved: Type.Optional(
+        Type.Boolean({ description: "canvas_read: include resolved comment threads." }),
+      ),
       summary_ts: Type.Optional(
         Type.String({ description: "archive: ts of the summary message posted in the channel." }),
       ),
@@ -2893,6 +2907,25 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
             },
           ],
           details: { channel_id: channelId, thread_ts: channelId },
+        };
+      }
+
+      if (params.op === "canvas_read") {
+        const canvas = parseCodeChannelCanvas(response as SlackCodeChannelCanvasDto);
+        const comments = canvas.comments
+          .map(
+            (comment) =>
+              `- [${comment.id}${comment.isResolved ? ", resolved" : ""}] ${comment.userId ?? "?"}${comment.quotedText ? ` on "${comment.quotedText}"` : ""}: ${comment.text}${comment.replyCount ? ` (+${comment.replyCount} replies)` : ""}`,
+          )
+          .join("\n");
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${canvas.content}\n\n--- ${canvas.comments.length} comment thread(s) ---\n${comments}`,
+            },
+          ],
+          details: canvas,
         };
       }
 

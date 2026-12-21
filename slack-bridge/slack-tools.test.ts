@@ -2317,6 +2317,35 @@ describe("registerSlackTools", () => {
     });
   });
 
+  it("reads a code channel canvas with its comment threads", async () => {
+    const { slack, tools } = setup();
+    const originalSlack = slack.getMockImplementation()!;
+    slack.mockImplementation(async (method, token, body) =>
+      method === "agents.conversations.getCanvas"
+        ? ({
+            ok: true,
+            canvas_id: "F1",
+            content: "# Plan",
+            comments: [{ id: "An1", user_id: "U1", text: "Later?", quoted_text: "Step 1" }],
+          } as SlackResult)
+        : originalSlack(method, token, body),
+    );
+
+    const result = await tools.get("slack_code_channel")!.execute("tool-code-canvas", {
+      op: "canvas_read",
+      channel: "C_CODE",
+      canvas_id: "F1",
+    });
+
+    expect(slack).toHaveBeenCalledWith("agents.conversations.getCanvas", "xoxb-initial", {
+      channel: "C_CODE",
+      canvas_id: "F1",
+    });
+    const text = (result as { content: Array<{ text: string }> }).content[0].text;
+    expect(text).toContain("# Plan");
+    expect(text).toContain('U1 on "Step 1": Later?');
+  });
+
   it("posts code channel replies top-level in single-player mode", async () => {
     const { slack, tools, setResolveThreadChannel, setPinetDeliveryEnabled } = setup();
     setResolveThreadChannel(async () => "C_CODE");

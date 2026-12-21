@@ -13,6 +13,8 @@ export const CODE_CHANNEL_OPS = [
   "context",
   "view",
   "remove_view",
+  "canvas_read",
+  "canvas_write",
   "archive",
 ] as const;
 export type CodeChannelOp = (typeof CODE_CHANNEL_OPS)[number];
@@ -76,6 +78,9 @@ export interface CodeChannelActionArgs {
   view?: Record<string, string | boolean>;
   view_key?: string;
   view_id?: string;
+  canvas_id?: string;
+  content?: string;
+  include_resolved?: boolean;
   summary_ts?: string;
 }
 
@@ -214,6 +219,27 @@ export function buildCodeChannelRequest(args: CodeChannelActionArgs): SlackMetho
         },
       };
     }
+    case "canvas_read":
+    case "canvas_write": {
+      const canvasId = args.canvas_id?.trim();
+      if (!canvasId) throw new Error(`code_channel ${args.op} requires canvas_id.`);
+      if (args.op === "canvas_read") {
+        return {
+          method: "agents.conversations.getCanvas",
+          body: {
+            channel: requireChannel(args),
+            canvas_id: canvasId,
+            ...(args.include_resolved ? { include_resolved: true } : {}),
+          },
+        };
+      }
+      if (!args.content) throw new Error("code_channel canvas_write requires content (markdown).");
+      // Slack diffs the full document and keeps comment anchors on unchanged sections.
+      return {
+        method: "agents.conversations.setCanvasContent",
+        body: { channel: requireChannel(args), canvas_id: canvasId, content: args.content },
+      };
+    }
     case "archive":
       return {
         method: "agents.conversations.archive",
@@ -235,6 +261,7 @@ export interface CodeChannelInfo {
   contextBarItems: CodeChannelContextBarItem[];
   views: Array<{ viewId: string; type: string }>;
   prStatus: string | null;
+  agentBotUserIds: string[];
 }
 
 export interface SlackConversationInfoDto {
@@ -249,7 +276,11 @@ export interface SlackConversationInfoDto {
         agent_session_views?: Array<{ view_id?: string; type?: string }>;
         pr_status?: string;
       };
-      agent_session?: { status?: string; title?: string };
+      agent_session?: {
+        status?: string;
+        title?: string;
+        encoded_agent_bot_user_ids?: string[];
+      };
     };
   };
 }
@@ -277,6 +308,66 @@ export function parseCodeChannelInfo(response: SlackConversationInfoDto): CodeCh
       type: view.type ?? "",
     })),
     prStatus: codeChannel.pr_status ?? null,
+    agentBotUserIds: properties.agent_session?.encoded_agent_bot_user_ids ?? [],
+  };
+}
+
+/**
+ * Whether Pinet should adopt a code channel it did not create (#1102): an open
+ * code channel where this bot is one of the session's agents, e.g. one a user
+ * started from Slack's own code channel UI with @Pinet.
+ */
+export function isAdoptableCodeChannel(info: CodeChannelInfo, botUserId: string | null): boolean {
+  return (
+    !!botUserId &&
+    info.isCodeChannel &&
+    !info.isArchived &&
+    info.agentBotUserIds.includes(botUserId)
+  );
+}
+
+export interface CodeChannelCanvas {
+  canvasId: string;
+  title: string | null;
+  content: string;
+  comments: Array<{
+    id: string;
+    userId: string | null;
+    text: string;
+    quotedText: string | null;
+    isResolved: boolean;
+    replyCount: number;
+  }>;
+}
+
+export interface SlackCodeChannelCanvasDto {
+  canvas_id?: string;
+  title?: string;
+  content?: string;
+  comments?: Array<{
+    id?: string;
+    user_id?: string;
+    text?: string;
+    quoted_text?: string;
+    is_resolved?: boolean;
+    replies?: Array<{ ts?: string }>;
+  }>;
+}
+
+/** Parse agents.conversations.getCanvas into content plus its comment threads. */
+export function parseCodeChannelCanvas(response: SlackCodeChannelCanvasDto): CodeChannelCanvas {
+  return {
+    canvasId: response.canvas_id ?? "",
+    title: response.title ?? null,
+    content: response.content ?? "",
+    comments: (response.comments ?? []).map((comment) => ({
+      id: comment.id ?? "",
+      userId: comment.user_id ?? null,
+      text: comment.text ?? "",
+      quotedText: comment.quoted_text ?? null,
+      isResolved: comment.is_resolved === true,
+      replyCount: comment.replies?.length ?? 0,
+    })),
   };
 }
 
@@ -314,4 +405,31 @@ export function parseAgentSessionStopped(
 /** The Pinet thread key an `agent_session_stopped` event targets. */
 export function agentSessionStoppedThreadKey(event: AgentSessionStoppedEvent): string {
   return event.threadTs ?? event.channel;
+}
+
+export interface CodeChannelAdoptionInput {
+  channel: string;
+  botUserId: string | null;
+  cache: { get: (key: string) => boolean | undefined; set: (key: string, value: boolean) => void };
+  lookup: (channel: string) => Promise<SlackConversationInfoDto>;
+}
+
+/**
+ * Resolve whether a channel mention lands in a code channel Pinet should adopt.
+ * A failed lookup is not cached and falls back to ordinary mention routing.
+ */
+export async function resolveCodeChannelAdoption(
+  input: CodeChannelAdoptionInput,
+): Promise<boolean> {
+  const cached = input.cache.get(input.channel);
+  if (cached !== undefined) return cached;
+  let info: CodeChannelInfo;
+  try {
+    info = parseCodeChannelInfo(await input.lookup(input.channel));
+  } catch {
+    return false;
+  }
+  const adoptable = isAdoptableCodeChannel(info, input.botUserId);
+  input.cache.set(input.channel, adoptable);
+  return adoptable;
 }

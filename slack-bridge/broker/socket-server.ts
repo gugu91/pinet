@@ -60,6 +60,7 @@ const CODE_CHANNEL_SESSION_METHODS = new Set([
   "agents.conversations.removeView",
   "agents.conversations.setCommands",
   "agents.conversations.setCanvasContent",
+  "agents.conversations.getCanvas",
 ]);
 
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
@@ -1996,7 +1997,9 @@ export class BrokerSocketServer {
     if (!threadTs) {
       // #1102: a code channel session is keyed by its channel ID, and its
       // messages and session/view calls carry no thread_ts.
-      const channelField = method === "chat.postMessage" ? inner.channel : inner.channel_id;
+      // agents.conversations.getCanvas/setCanvasContent name the channel `channel`.
+      const channelField =
+        method === "chat.postMessage" ? inner.channel : (inner.channel_id ?? inner.channel);
       const channelKey = typeof channelField === "string" ? channelField.trim() : "";
       const owner = channelKey ? this.db.getThread(channelKey)?.ownerAgent : undefined;
       if (!owner || owner === callerAgentId) return null;

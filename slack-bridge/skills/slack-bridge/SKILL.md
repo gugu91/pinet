@@ -83,9 +83,19 @@ message answers the request. Do not open a second channel from inside one.
    once a draft PR exists, or `view={type:"diff",content,base_branch,head_branch}`
    before then. Use `op=status status=suspended` when you are waiting on a
    question.
+   For a plan the user can comment on: create a canvas (`canvas_create`
+   `kind=channel channel=<channel ID>`), attach it with
+   `op=view view={type:"canvas",canvas_id,access_level:"comment"}`, read it and
+   its comments with `op=canvas_read`, and revise with `op=canvas_write`. Edit the
+   markdown `canvas_read` returned (it starts with the canvas title as `#`) and
+   send the whole document; unchanged sections keep their comments.
 4. Finish by posting a summary with `post_channel` `channel=<channel ID>`
    (it returns the message `ts`), then `op=archive` with that `ts` as
    `summary_ts`.
+
+If a user starts a code channel from Slack's own UI and mentions Pinet there,
+Pinet adopts it: the mention arrives with `thread_ts=<channel ID>` and the
+session works the same way.
 
 The Slack stop button interrupts the owning agent's turn like the interrupt
 reaction.

@@ -4000,6 +4000,44 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     expect(calls.map((call) => call.method)).not.toContain("conversations.replies");
   });
 
+  it("adopts a code channel it did not create when mentioned there", async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const method = String(input).replace("https://slack.com/api/", "");
+      calls.push({ method, body: {} });
+      const data =
+        method === "conversations.info"
+          ? {
+              channel: {
+                id: "C_SLACKUI",
+                properties: {
+                  record_channel: { record_type: "agent_channel" },
+                  agent_session: { encoded_agent_bot_user_ids: ["U_BOT"] },
+                },
+              },
+            }
+          : method === "users.info"
+            ? { user: { real_name: "Thomas" } }
+            : {};
+      return new Response(JSON.stringify({ ok: true, ...data }), { status: 200 });
+    });
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+    });
+    Reflect.set(adapter, "botUserId", "U_BOT");
+    const handler = vi.fn();
+    adapter.onInbound(handler);
+
+    await Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+      { type: "message", user: "U1", text: "<@U_BOT> fix it", channel: "C_SLACKUI", ts: "9.1" },
+    ]);
+
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "C_SLACKUI", channel: "C_SLACKUI" }),
+    );
+  });
+
   it("turns the Slack stop button into an interrupt for an owned thread and leaves processing", async () => {
     const adapter = new SlackAdapter({
       botToken: "xoxb-test",
