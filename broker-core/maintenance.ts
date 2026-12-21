@@ -17,6 +17,7 @@ export interface BacklogAssignmentRepairResult {
 export interface BrokerMaintenanceDB {
   pruneStaleAgents(staleAfterMs: number): string[];
   purgeDisconnectedAgents(graceMs?: number): string[];
+  deleteOrphanedTaskAssignments(): number;
   repairThreadOwnership(): ThreadRepairResult;
   repairOrphanedAssignedBacklog(): BacklogAssignmentRepairResult;
   requeueUndeliveredMessages(agentId: string, reason?: string): number;
@@ -86,6 +87,7 @@ export function runBrokerMaintenancePass(
   const reapedAgentIds = db.pruneStaleAgents(options.staleAfterMs);
   const expiredPortLeases = db.expirePortLeases?.(new Date(now).toISOString()) ?? [];
   db.purgeDisconnectedAgents();
+  db.deleteOrphanedTaskAssignments();
   const repaired = db.repairThreadOwnership();
   for (const agentId of repaired.releasedAgentIds) {
     db.requeueUndeliveredMessages(agentId, "agent_disconnected");

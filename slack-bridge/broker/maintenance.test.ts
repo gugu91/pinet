@@ -32,6 +32,11 @@ class StubMaintenanceDB implements BrokerMaintenanceDB {
     return [];
   }
 
+  deleteOrphanedTaskAssignments(): number {
+    this.methodCalls.push("delete-orphaned-assignments");
+    return 0;
+  }
+
   repairThreadOwnership(): { releasedClaimCount: number; releasedAgentIds: string[] } {
     this.methodCalls.push("repair");
     return {
@@ -470,13 +475,19 @@ describe("runBrokerMaintenancePass", () => {
     expect(db.requeuedAgents).toEqual(["ghost-1", "ghost-2"]);
   });
 
-  it("purges disconnected ghosts immediately after stale reaping", () => {
+  it("purges disconnected ghosts, then their task assignments, right after stale reaping", () => {
     runBrokerMaintenancePass(db, {
       staleAfterMs: 15_000,
       now: Date.parse("2026-04-01T00:00:10.000Z"),
     });
 
-    expect(db.methodCalls.slice(0, 4)).toEqual(["prune", "purge", "repair", "repair-assigned"]);
+    expect(db.methodCalls.slice(0, 5)).toEqual([
+      "prune",
+      "purge",
+      "delete-orphaned-assignments",
+      "repair",
+      "repair-assigned",
+    ]);
   });
 
   it("surfaces stale-agent and orphaned-thread repair activity", () => {
