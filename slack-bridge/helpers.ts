@@ -59,6 +59,11 @@ export interface SlackBridgeSettings {
   slackCommandNames?: string[];
   agentName?: string;
   agentEmoji?: string;
+  /**
+   * Post and show agent sessions under each agent's emoji and name instead of
+   * the app's bot name (#1102). Needs the `chat:write.customize` scope.
+   */
+  agentDisplayIdentity?: boolean;
   meshSecret?: string;
   meshSecretPath?: string;
   hibernation?: {

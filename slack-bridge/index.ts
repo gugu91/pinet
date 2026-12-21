@@ -55,6 +55,7 @@ import {
   formatIMessageMvpReadiness,
 } from "@pinet/imessage-bridge";
 import {
+  buildSlackAgentIdentity,
   SLACK_SOCKET_DELIVERY_DEDUP_MAX_SIZE,
   SLACK_SOCKET_DELIVERY_DEDUP_TTL_MS,
 } from "./slack-access.js";
@@ -499,6 +500,8 @@ export default function (pi: ExtensionAPI) {
     slack,
     getBotToken: () => botToken ?? "",
     formatError: msg,
+    getIdentity: () =>
+      settings.agentDisplayIdentity ? buildSlackAgentIdentity(agentName, agentEmoji) : undefined,
   });
   const slackRuntimeAccess = createSlackRuntimeAccess({
     slack,
@@ -1430,6 +1433,7 @@ export default function (pi: ExtensionAPI) {
       slack,
       getAgentName: () => agentName,
       getAgentEmoji: () => agentEmoji,
+      getAgentDisplayIdentity: () => settings.agentDisplayIdentity === true,
       getAgentOwnerToken: () => agentOwnerToken,
       getLastDmChannel: () => lastDmChannel,
       updateBadge,
@@ -1528,7 +1532,15 @@ export default function (pi: ExtensionAPI) {
         if (!broker || !selfId) throw new Error("Broker agent identity is unavailable.");
         const result = await sendBrokerMessage(
           { db: broker.db, adapters: broker.adapters },
-          { threadId, body, senderAgentId: selfId },
+          {
+            threadId,
+            body,
+            senderAgentId: selfId,
+            // Same author and pi_agent_msg metadata as slack_send in Slack threads (#1102).
+            agentName,
+            agentEmoji,
+            agentOwnerToken,
+          },
         );
         return {
           messageId: result.message.id,

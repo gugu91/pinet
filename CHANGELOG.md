@@ -17,6 +17,7 @@ version bumps and publish scope.
 - Thread status uses Slack agent sessions. Slack shows a fixed "Working…" with a Stop button, so the custom loading messages are gone. Pinet marks a session active when the agent's run ends (#1142).
 - In DMs, Pinet takes the channel the user is viewing from `app_context` and sets suggested prompts at the top of the Messages tab (#1142).
 - Slack Code channels: Pinet can create, adopt, read and edit code channels and their canvases (#1141).
+- Opt-in `agentDisplayIdentity` shows each agent's name and emoji on its Slack posts and on the "is working" status. It needs the `chat:write.customize` scope and a reinstall (#1102).
 
 ### Upgrade notes
 

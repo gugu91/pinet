@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerSlackTools, type SlackPinetDeliveryInput } from "./slack-tools.js";
+import {
+  registerSlackTools,
+  type RegisterSlackToolsDeps,
+  type SlackPinetDeliveryInput,
+} from "./slack-tools.js";
 import type { InboxMessage } from "./helpers.js";
 import type { SlackResult } from "./slack-api.js";
 
@@ -42,7 +46,7 @@ function unwrapSlackDispatcherResponse(response: ToolResponse): ToolResponse {
 }
 
 describe("registerSlackTools", () => {
-  function setup() {
+  function setup(overrides: Pick<RegisterSlackToolsDeps, "getAgentDisplayIdentity"> = {}) {
     const tools = new Map<string, ToolDefinition>();
     const pi = {
       registerTool: vi.fn((definition: ToolDefinition) => {
@@ -300,6 +304,7 @@ describe("registerSlackTools", () => {
         isAvailable: () => pinetDeliveryAvailable,
         sendSlackMessage: sendPinetSlackMessage,
       },
+      ...overrides,
     });
 
     const registeredTools = new Map(tools);
@@ -1336,6 +1341,34 @@ describe("registerSlackTools", () => {
     });
     expect(envelopeJson.content?.[0]?.text).toContain('"status": "succeeded"');
     expect(envelopeJson.content?.[0]?.text).toContain("export envelope body");
+  });
+
+  it("posts slack_send under the agent's name and icon only when agent display identity is on", async () => {
+    const off = setup();
+    await off.tools.get("slack_send")!.execute("tool-send-identity-off", {
+      text: "as the app",
+      channel: "C123",
+    });
+    expect(off.slack).toHaveBeenCalledWith(
+      "chat.postMessage",
+      "xoxb-initial",
+      expect.not.objectContaining({ username: expect.anything() }),
+    );
+
+    const on = setup({ getAgentDisplayIdentity: () => true });
+    await on.tools.get("slack_send")!.execute("tool-send-identity-on", {
+      text: "as the agent",
+      channel: "C123",
+    });
+    expect(on.slack).toHaveBeenCalledWith(
+      "chat.postMessage",
+      "xoxb-initial",
+      expect.objectContaining({
+        username: "Radiant Koala",
+        icon_emoji: ":koala:",
+        text: "as the agent",
+      }),
+    );
   });
 
   it("sends slack_send to the configured default channel when no thread context exists", async () => {

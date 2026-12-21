@@ -56,6 +56,7 @@ import { fetchSlackFileToCache } from "./slack-file-access.js";
 import { extractSlackMessageFileMetadata } from "./slack-message-context.js";
 import { performSlackUpload, performSlackUploads, prepareSlackUpload } from "./slack-upload.js";
 import { TtlCache } from "./ttl-cache.js";
+import { buildSlackAgentIdentity, type SlackAgentIdentity } from "./slack-access.js";
 import { DEFAULT_SLACK_THREAD_STATUS, setSlackThreadStatus } from "./slack-thread-status.js";
 
 export interface SlackToolsThreadContextPort {
@@ -102,6 +103,8 @@ export interface RegisterSlackToolsDeps {
   slack: (method: string, token: string, body?: Record<string, unknown>) => Promise<SlackResult>;
   getAgentName: () => string;
   getAgentEmoji: () => string;
+  /** Post under the agent's emoji and name (needs chat:write.customize) (#1102). */
+  getAgentDisplayIdentity?: () => boolean;
   getAgentOwnerToken: () => string;
   getLastDmChannel: () => string | null;
   updateBadge: () => void;
@@ -893,6 +896,12 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     pinetDelivery,
   } = deps;
 
+  function agentIdentity(): Partial<SlackAgentIdentity> {
+    return deps.getAgentDisplayIdentity?.()
+      ? buildSlackAgentIdentity(getAgentName(), getAgentEmoji())
+      : {};
+  }
+
   async function resolveTrackedThreadChannel(threadTs: string | undefined): Promise<string | null> {
     return threadContext.resolveThreadChannel(threadTs);
   }
@@ -1020,6 +1029,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         event_type: "pi_agent_msg",
         event_payload: { agent: getAgentName(), agent_owner: getAgentOwnerToken() },
       },
+      ...agentIdentity(),
     };
     if (blocks) {
       body.blocks = blocks;
@@ -4118,6 +4128,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
           event_type: "pi_agent_msg",
           event_payload: { agent: getAgentName(), agent_owner: getAgentOwnerToken() },
         },
+        ...agentIdentity(),
       });
 
       return {

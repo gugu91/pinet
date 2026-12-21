@@ -704,6 +704,14 @@ describe("parseMemberJoinedChannel", () => {
 
 // ─── SlackAdapter — construction ─────────────────────────
 
+interface SlackCallBody {
+  channel_id?: string;
+  thread_ts?: string;
+  status?: string;
+  username?: string;
+  icon_emoji?: string;
+}
+
 describe("SlackAdapter", () => {
   const baseConfig = {
     botToken: "xoxb-test-token",
@@ -3014,6 +3022,32 @@ describe("SlackAdapter — send", () => {
     });
   });
 
+  it("posts under the agent's name and icon when agent display identity is on", async () => {
+    fetchMock.mockImplementation(async () => mockSlackResponse({ message: { ts: "1.1" } }));
+    const msg: OutboundMessage = {
+      threadId: "100.200",
+      channel: "C123",
+      text: "Hello",
+      agentName: "Ember Ebony Horse",
+      agentEmoji: "🐎",
+    };
+
+    await new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" }).send(msg);
+    await new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      agentDisplayIdentity: true,
+    }).send(msg);
+
+    const bodies = fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith("/chat.postMessage"))
+      .map(([, init]) => JSON.parse((init as RequestInit).body as string) as SlackCallBody);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).not.toHaveProperty("username");
+    expect(bodies[0]).not.toHaveProperty("icon_emoji");
+    expect(bodies[1]).toMatchObject({ username: "Ember Ebony Horse", icon_emoji: ":racehorse:" });
+  });
+
   it("includes agent_owner in metadata when agentOwnerToken is provided", async () => {
     fetchMock.mockResolvedValue(mockSlackResponse({ message: { ts: "1.1" } }));
 
@@ -4101,12 +4135,6 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 });
-
-interface SlackCallBody {
-  channel_id?: string;
-  thread_ts?: string;
-  status?: string;
-}
 
 describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
   let originalFetch: typeof globalThis.fetch;

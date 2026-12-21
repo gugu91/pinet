@@ -71,6 +71,38 @@ describe("SlackThreadStatusManager", () => {
   const statuses = (slack: ReturnType<typeof vi.fn<SlackCall>>) =>
     slack.mock.calls.map(([, , body]) => `${body?.thread_ts}:${body?.status}`);
 
+  it("shows the agent's identity on the session when it begins, not when it ends", async () => {
+    const slack = vi.fn(async () => ({}));
+    const manager = new SlackThreadStatusManager({
+      slack,
+      getBotToken: () => "xoxb-test",
+      formatError: String,
+      getIdentity: () => ({ username: "Ember Ebony Horse", icon_emoji: ":racehorse:" }),
+    });
+
+    await manager.begin("C1", "1.1");
+    await manager.clear("C1", "1.1");
+
+    expect(slack.mock.calls).toEqual([
+      [
+        "agents.sessions.setStatus",
+        "xoxb-test",
+        {
+          channel_id: "C1",
+          thread_ts: "1.1",
+          status: "processing",
+          username: "Ember Ebony Horse",
+          icon_emoji: ":racehorse:",
+        },
+      ],
+      [
+        "agents.sessions.setStatus",
+        "xoxb-test",
+        { channel_id: "C1", thread_ts: "1.1", status: "active" },
+      ],
+    ]);
+  });
+
   it("marks every thread it set processing as ready on clearAll, once", async () => {
     const slack = vi.fn<SlackCall>(async () => ({}));
     const manager = new SlackThreadStatusManager({

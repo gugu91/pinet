@@ -486,6 +486,76 @@ export async function resolveSlackChannelId(input: ResolveSlackChannelIdInput): 
   throw new Error(`Channel "${name}" not found.`);
 }
 
+// Slack shortcodes for Pinet's generated agent emoji, from iamcal/emoji-data
+// (the set Slack's emoji picker uses). icon_emoji only takes shortcodes.
+const SLACK_AGENT_EMOJI_SHORTCODES = new Map<string, string>([
+  ["🦡", "badger"],
+  ["🐧", "penguin"],
+  ["🦦", "otter"],
+  ["🦝", "raccoon"],
+  ["🦊", "fox_face"],
+  ["🐼", "panda_face"],
+  ["🐺", "wolf"],
+  ["🦅", "eagle"],
+  ["🐬", "dolphin"],
+  ["🐱", "cat"],
+  ["🐍", "snake"],
+  ["🐦‍⬛", "black_bird"],
+  ["🦎", "lizard"],
+  ["🦗", "cricket"],
+  ["🐆", "leopard"],
+  ["🪿", "goose"],
+  ["🦬", "bison"],
+  ["🦩", "flamingo"],
+  ["🫎", "moose"],
+  ["🦉", "owl"],
+  ["🦫", "beaver"],
+  ["🦔", "hedgehog"],
+  ["🐇", "rabbit2"],
+  ["🐨", "koala"],
+  ["🐯", "tiger"],
+  ["🦁", "lion_face"],
+  ["🦓", "zebra_face"],
+  ["🦒", "giraffe_face"],
+  ["🐘", "elephant"],
+  ["🦏", "rhinoceros"],
+  ["🦛", "hippopotamus"],
+  ["🦘", "kangaroo"],
+  ["🐫", "camel"],
+  ["🦙", "llama"],
+  ["🐐", "goat"],
+  ["🦌", "deer"],
+  ["🐃", "water_buffalo"],
+  ["🐎", "racehorse"],
+  ["🐗", "boar"],
+  ["🐻", "bear"],
+  ["🐒", "monkey"],
+  ["🦥", "sloth"],
+  ["🐢", "turtle"],
+  ["🐋", "whale2"],
+  ["🦈", "shark"],
+  ["🐊", "crocodile"],
+  ["🐉", "dragon"],
+  ["🦜", "parrot"],
+]);
+
+export interface SlackAgentIdentity {
+  username: string;
+  icon_emoji?: string;
+}
+
+/**
+ * Per-agent display override for posts and agent sessions (#1102). Needs the
+ * `chat:write.customize` scope. A known emoji becomes the icon; any other emoji
+ * goes in front of the name so it still shows.
+ */
+export function buildSlackAgentIdentity(name: string, emoji?: string): SlackAgentIdentity {
+  const shortcode = emoji ? SLACK_AGENT_EMOJI_SHORTCODES.get(emoji.trim()) : undefined;
+  // Slack caps chat.postMessage's username override at 80 characters.
+  if (shortcode) return { username: name.trim().slice(0, 80), icon_emoji: `:${shortcode}:` };
+  return { username: [emoji, name].filter(Boolean).join(" ").trim().slice(0, 80) };
+}
+
 export interface SlackSuggestedPrompt {
   title: string;
   message: string;
