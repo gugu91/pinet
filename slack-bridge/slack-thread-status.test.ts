@@ -4,12 +4,11 @@ import {
   DEFAULT_SLACK_THREAD_STATUS,
   setSlackThreadStatus,
   SlackThreadStatusManager,
-  SLACK_THREAD_LOADING_MESSAGES,
 } from "./slack-thread-status.js";
 import type { SlackCall } from "./slack-access.js";
 
 describe("setSlackThreadStatus", () => {
-  it("sets status with controlled whimsical loading copy", async () => {
+  it("marks the thread's agent session as processing", async () => {
     const slack = vi.fn(async () => ({}));
 
     await setSlackThreadStatus({
@@ -20,15 +19,14 @@ describe("setSlackThreadStatus", () => {
       status: DEFAULT_SLACK_THREAD_STATUS,
     });
 
-    expect(slack).toHaveBeenCalledWith("assistant.threads.setStatus", "xoxb-test", {
+    expect(slack).toHaveBeenCalledWith("agents.sessions.setStatus", "xoxb-test", {
       channel_id: "C123",
       thread_ts: "123.456",
-      status: DEFAULT_SLACK_THREAD_STATUS,
-      loading_messages: [...SLACK_THREAD_LOADING_MESSAGES],
+      status: "processing",
     });
   });
 
-  it("clears status without loading messages", async () => {
+  it("marks the session active when cleared", async () => {
     const slack = vi.fn(async () => ({}));
 
     await setSlackThreadStatus({
@@ -39,10 +37,10 @@ describe("setSlackThreadStatus", () => {
       status: "",
     });
 
-    expect(slack).toHaveBeenCalledWith("assistant.threads.setStatus", "xoxb-test", {
+    expect(slack).toHaveBeenCalledWith("agents.sessions.setStatus", "xoxb-test", {
       channel_id: "C123",
       thread_ts: "123.456",
-      status: "",
+      status: "active",
     });
   });
 });
@@ -97,17 +95,31 @@ describe("SlackThreadStatusManager", () => {
     await vi.advanceTimersByTimeAsync(90_000);
 
     expect(slack).toHaveBeenCalledTimes(2);
-    expect(slack).toHaveBeenLastCalledWith("assistant.threads.setStatus", "xoxb-test", {
+    expect(slack).toHaveBeenLastCalledWith("agents.sessions.setStatus", "xoxb-test", {
       channel_id: "C123",
       thread_ts: "123.456",
-      status: "Reading context…",
-      loading_messages: [...SLACK_THREAD_LOADING_MESSAGES],
+      status: "processing",
     });
 
     resolveSecondCall?.();
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(90_000);
     expect(slack).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not resend processing when only the label changes", async () => {
+    const slack = vi.fn<SlackCall>(async () => ({}));
+    const manager = new SlackThreadStatusManager({
+      slack,
+      getBotToken: () => "xoxb-test",
+      formatError: String,
+    });
+
+    await manager.begin("C123", "123.456");
+    await manager.update("C123", "123.456", "Calling tool…");
+    await manager.clear("C123", "123.456");
+
+    expect(slack.mock.calls.map(([, , body]) => body?.status)).toEqual(["processing", "active"]);
   });
 
   it("logs status failures instead of throwing", async () => {

@@ -4,6 +4,7 @@ import {
   addSlackReaction,
   buildSlackThreadRuntimeScope,
   classifyMessage,
+  extractAppContext,
   extractAppHomeOpened,
   extractThreadContextChanged,
   extractThreadStarted,
@@ -14,6 +15,7 @@ import {
   setSlackSuggestedPrompts,
   SlackSocketModeClient,
   type SlackSocketErrorSource,
+  type SlackAppContextDto,
   type ParsedAppHomeOpened,
   type ParsedSlashCommand,
   type ParsedThreadContextChanged,
@@ -253,6 +255,18 @@ export class SlackAdapter implements MessageAdapter {
         ? (request.params.params as Record<string, unknown>)
         : {};
     const result = await this.callSlack(method, this.config.botToken, body);
+    if (
+      method === "agents.sessions.setStatus" &&
+      body.status !== "processing" &&
+      typeof body.channel_id === "string"
+    ) {
+      // A worker ended this session through the broker; stop the broker's own
+      // heartbeat so it does not set the session back to processing (#1102).
+      this.threadStatuses.forget(
+        body.channel_id,
+        typeof body.thread_ts === "string" ? body.thread_ts : body.channel_id,
+      );
+    }
     return {
       result,
       ...this.buildSlackApiCapabilityEffects(method, body, result),
@@ -500,9 +514,13 @@ export class SlackAdapter implements MessageAdapter {
     if (this.shuttingDown) return;
 
     const parsed = isParsedAppHomeOpened(event) ? event : extractAppHomeOpened(event);
-    if (!parsed || parsed.tab !== "home") {
+    if (!parsed) return;
+    if (parsed.tab === "messages" && parsed.channelId) {
+      // agent_view: suggested prompts live at the top of the app DM (#1102).
+      await this.setSuggestedPrompts(parsed.channelId);
       return;
     }
+    if (parsed.tab !== "home") return;
 
     try {
       await this.config.onAppHomeOpened?.(parsed);
@@ -891,6 +909,17 @@ export class SlackAdapter implements MessageAdapter {
         userId,
       });
     }
+    const appContext = isDM ? extractAppContext(evt.app_context as SlackAppContextDto) : null;
+    if (appContext) {
+      // agent_view sends what the user is viewing on each DM message (#1102).
+      const thread = this.getThread(threadTs)!;
+      thread.context = appContext;
+      try {
+        this.config.rememberKnownThread?.(threadTs, channel, appContext);
+      } catch {
+        /* best effort — DB cache sync must not break Slack event handling */
+      }
+    }
 
     void this.threadStatuses.begin(channel, threadTs, DEFAULT_SLACK_THREAD_STATUS);
     void this.addReaction(channel, messageTs, "eyes");
@@ -1056,7 +1085,7 @@ export class SlackAdapter implements MessageAdapter {
     await this.threadStatuses.clear(channelId, threadTs);
   }
 
-  private async setSuggestedPrompts(channelId: string, threadTs: string): Promise<void> {
+  private async setSuggestedPrompts(channelId: string, threadTs?: string): Promise<void> {
     const prompts = this.config.suggestedPrompts ?? [
       { title: "Status", message: "What are you working on right now?" },
       { title: "Help", message: "I need help with something in the codebase" },

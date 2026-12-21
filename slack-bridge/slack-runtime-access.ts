@@ -1,7 +1,6 @@
 import { resolveFollowerThreadChannel as resolveFollowerThreadChannelState } from "./helpers.js";
 import {
   addSlackReaction,
-  clearSlackThreadStatus,
   fetchSlackMessageByTs as fetchSlackMessageByTsFromSlack,
   removeSlackReaction,
   resolveSlackChannelId,
@@ -35,8 +34,7 @@ export interface SlackRuntimeAccess {
   rememberChannel: (name: string, channelId: string) => void;
   resolveChannel: (nameOrId: string) => Promise<string>;
   resolveFollowerReplyChannel: (threadTs: string | undefined) => Promise<string | null>;
-  clearThreadStatus: (channelId: string, threadTs: string) => Promise<void>;
-  setSuggestedPrompts: (channelId: string, threadTs: string) => Promise<void>;
+  setSuggestedPrompts: (channelId: string, threadTs?: string) => Promise<void>;
   fetchSlackMessageByTs: (
     channel: string,
     messageTs: string,
@@ -124,16 +122,7 @@ export function createSlackRuntimeAccess(deps: SlackRuntimeAccessDeps): SlackRun
       return resolved.channelId;
     },
 
-    clearThreadStatus: async (channelId: string, threadTs: string): Promise<void> => {
-      await clearSlackThreadStatus({
-        slack: deps.slack,
-        token: deps.getBotToken(),
-        channelId,
-        threadTs,
-      });
-    },
-
-    setSuggestedPrompts: async (channelId: string, threadTs: string): Promise<void> => {
+    setSuggestedPrompts: async (channelId: string, threadTs?: string): Promise<void> => {
       const prompts = deps.getSuggestedPrompts() ?? [
         {
           title: "Status",

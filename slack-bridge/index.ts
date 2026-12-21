@@ -523,7 +523,6 @@ export default function (pi: ExtensionAPI) {
     rememberChannel,
     resolveChannel,
     resolveFollowerReplyChannel,
-    clearThreadStatus,
     setSuggestedPrompts,
     fetchSlackMessageByTs,
   } = slackRuntimeAccess;
@@ -583,7 +582,8 @@ export default function (pi: ExtensionAPI) {
   });
   const agentCompletionRuntime = createAgentCompletionRuntime({
     getThreads: () => threads,
-    clearThreadStatus,
+    // Through the manager, so its heartbeat stops with the session (#1102).
+    clearThreadStatus: (channelId, threadTs) => slackThreadStatuses.clear(channelId, threadTs),
     clearFollowUpPending: () => {
       brokerRuntime.clearFollowUpPending();
     },

@@ -2,20 +2,9 @@ import { reportDiagnostic } from "@pinet/transport-core/diagnostics";
 import type { SlackCall } from "./slack-access.js";
 import { isCodeChannelThreadKey } from "./slack-code-channels.js";
 
-export const SLACK_THREAD_STATUS_HEARTBEAT_MS = 90_000;
-
-export const SLACK_THREAD_LOADING_MESSAGES = [
-  "Schlepping...",
-  "Combobulating...",
-  "Vibing...",
-  "Noodling...",
-  "Percolating...",
-  "Ruminating...",
-  "Consulting the void...",
-  "Asking the electrons...",
-  "Reticulating splines...",
-  "Consulting the rubber duck...",
-] as const;
+// Slack ends a `processing` agent session after one hour; re-sending it resets
+// the timer for long turns.
+export const SLACK_THREAD_STATUS_HEARTBEAT_MS = 30 * 60_000; // agent-default (not a user rule): 2026-12-21
 
 export const DEFAULT_SLACK_THREAD_STATUS = "is thinking…";
 export const SLACK_THREAD_SAFE_STATUSES = [
@@ -32,25 +21,23 @@ export interface SlackThreadStatusInput {
   channelId: string;
   threadTs: string;
   status: string;
-  loadingMessages?: readonly string[];
 }
 
+/**
+ * Set the Slack agent session for a thread: a non-empty status shows Slack's
+ * "Working…" state with its stop button, an empty one marks the session ready
+ * (#1102). Agent sessions take no custom status text, and unlike the legacy
+ * assistant.threads.setStatus they do not clear when the agent posts, so every
+ * turn must end with an empty status.
+ */
 export async function setSlackThreadStatus(input: SlackThreadStatusInput): Promise<void> {
-  if (isCodeChannelThreadKey(input.channelId, input.threadTs)) {
-    // A code channel is one session: no thread_ts and no custom status copy.
-    await input.slack("agents.sessions.setStatus", input.token, {
-      channel_id: input.channelId,
-      status: input.status.length > 0 ? "processing" : "active",
-    });
-    return;
-  }
-  await input.slack("assistant.threads.setStatus", input.token, {
+  await input.slack("agents.sessions.setStatus", input.token, {
     channel_id: input.channelId,
-    thread_ts: input.threadTs,
-    status: input.status,
-    ...(input.status.length > 0
-      ? { loading_messages: [...(input.loadingMessages ?? SLACK_THREAD_LOADING_MESSAGES)] }
-      : {}),
+    // A code channel is one session, addressed without thread_ts.
+    ...(isCodeChannelThreadKey(input.channelId, input.threadTs)
+      ? {}
+      : { thread_ts: input.threadTs }),
+    status: input.status.length > 0 ? "processing" : "active",
   });
 }
 
@@ -128,7 +115,9 @@ export class SlackThreadStatusManager {
       };
       this.active.set(key, entry);
     } else {
+      // Already processing: Slack shows no status text, so a new label changes nothing.
       entry.status = normalized;
+      if (!options.startHeartbeat || entry.timer) return;
     }
 
     if (options.startHeartbeat && !entry.timer) {
@@ -161,6 +150,16 @@ export class SlackThreadStatusManager {
       },
       "",
     );
+  }
+
+  /**
+   * Stop tracking a thread whose session another caller already ended, e.g. a
+   * worker clearing status through the broker, so the heartbeat does not set it
+   * back to processing.
+   */
+  forget(channelId: string, threadTs: string): void {
+    const entry = this.active.get(statusKey(channelId, threadTs));
+    if (entry) this.stopHeartbeat(entry);
   }
 
   async clearAll(): Promise<void> {

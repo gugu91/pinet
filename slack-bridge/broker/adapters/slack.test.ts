@@ -13,6 +13,10 @@ import {
 import { SlackSocketModeClient, type SlackThreadContext } from "../../slack-access.js";
 import type { OutboundMessage } from "./types.js";
 import type { AgentSessionStoppedEvent } from "../../slack-code-channels.js";
+import {
+  SLACK_THREAD_STATUS_HEARTBEAT_MS,
+  type SlackThreadStatusManager,
+} from "../../slack-thread-status.js";
 
 async function waitForAssertion(assertion: () => void, attempts = 50): Promise<void> {
   let lastError: unknown;
@@ -256,6 +260,11 @@ describe("extractAppHomeOpened", () => {
       userId: "U123",
       tab: "home",
       eventTs: "123.456",
+      channelId: null,
+    });
+    expect(extractAppHomeOpened({ user: "U123", tab: "messages", channel: "D123" })).toMatchObject({
+      tab: "messages",
+      channelId: "D123",
     });
   });
 
@@ -264,6 +273,7 @@ describe("extractAppHomeOpened", () => {
       userId: "U123",
       tab: "home",
       eventTs: null,
+      channelId: null,
     });
     expect(extractAppHomeOpened({ tab: "home" })).toBeNull();
   });
@@ -1088,6 +1098,7 @@ describe("SlackAdapter", () => {
       userId: "U123",
       tab: "home",
       eventTs: "123.456",
+      channelId: null,
     });
   });
 
@@ -3739,14 +3750,14 @@ describe("SlackAdapter — e2e Socket Mode lifecycle", () => {
     await waitForAssertion(() => {
       const endpoints = fetchMock.mock.calls.map(([url]) => String(url));
       expect(endpoints).toContain("https://slack.com/api/reactions.remove");
-      expect(endpoints).toContain("https://slack.com/api/assistant.threads.setStatus");
+      expect(endpoints).toContain("https://slack.com/api/agents.sessions.setStatus");
     });
 
     const endpoints = fetchMock.mock.calls.map(([url]) => String(url));
     expect(endpoints).toContain("https://slack.com/api/reactions.add");
     expect(endpoints).toContain("https://slack.com/api/chat.postMessage");
     expect(endpoints).toContain("https://slack.com/api/reactions.remove");
-    expect(endpoints).toContain("https://slack.com/api/assistant.threads.setStatus");
+    expect(endpoints).toContain("https://slack.com/api/agents.sessions.setStatus");
 
     await adapter.disconnect();
   });
@@ -4091,5 +4102,110 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     handler.mockClear();
     await stop({ channel: "C_OTHER", threadTs: "8.1", userId: "U1", eventTs: "8.2" });
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
+  let originalFetch: typeof globalThis.fetch;
+  let calls: Array<{ method: string; body: Record<string, unknown> }>;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    calls = [];
+    globalThis.fetch = vi.fn<typeof fetch>(async (input, init) => {
+      const rawBody = typeof init?.body === "string" ? init.body : "";
+      const body: Record<string, unknown> = rawBody.startsWith("{")
+        ? JSON.parse(rawBody)
+        : Object.fromEntries(new URLSearchParams(rawBody));
+      const method = String(input).replace("https://slack.com/api/", "");
+      calls.push({ method, body });
+      const data = method === "users.info" ? { user: { real_name: "Thomas" } } : {};
+      return new Response(JSON.stringify({ ok: true, ...data }), { status: 200 });
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("sets suggested prompts without thread_ts when the app DM's Messages tab opens", async () => {
+    const onAppHomeOpened = vi.fn();
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      onAppHomeOpened,
+    });
+
+    await Reflect.apply(Reflect.get(adapter, "onAppHomeOpened"), adapter, [
+      { type: "app_home_opened", user: "U1", tab: "messages", channel: "D1" },
+    ]);
+
+    const prompts = calls.find((call) => call.method === "assistant.threads.setSuggestedPrompts");
+    expect(prompts?.body).toMatchObject({ channel_id: "D1" });
+    expect(prompts?.body).not.toHaveProperty("thread_ts");
+    expect(onAppHomeOpened).not.toHaveBeenCalled();
+  });
+
+  it("takes the DM thread context from app_context", async () => {
+    const rememberKnownThread = vi.fn();
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+      rememberKnownThread,
+    });
+    const handler = vi.fn();
+    adapter.onInbound(handler);
+
+    await Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+      {
+        type: "message",
+        channel_type: "im",
+        user: "U1",
+        text: "summarise this channel",
+        channel: "D1",
+        ts: "7.1",
+        app_context: {
+          entities: [{ type: "slack#/types/channel_id", value: "C_VIEW", team_id: "T1" }],
+        },
+      },
+    ]);
+
+    expect(rememberKnownThread).toHaveBeenCalledWith(
+      "7.1",
+      "D1",
+      expect.objectContaining({ channelId: "C_VIEW", teamId: "T1" }),
+    );
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "7.1",
+        scope: expect.objectContaining({
+          workspace: expect.objectContaining({ channelId: "C_VIEW" }),
+        }),
+      }),
+    );
+  });
+
+  it("stops its own heartbeat when a worker ends the session through the broker", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+      const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
+      await statuses.begin("C1", "8.1");
+      await adapter.invokeCapability({
+        capability: "api.call",
+        params: {
+          method: "agents.sessions.setStatus",
+          params: { channel_id: "C1", thread_ts: "8.1", status: "active" },
+        },
+      });
+      calls.length = 0;
+
+      await vi.advanceTimersByTimeAsync(SLACK_THREAD_STATUS_HEARTBEAT_MS * 2);
+
+      expect(calls.filter((call) => call.method === "agents.sessions.setStatus")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

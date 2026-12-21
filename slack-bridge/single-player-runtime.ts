@@ -17,8 +17,10 @@ import type { SlackToolsThreadContextPort } from "./slack-tools.js";
 import {
   buildSlackThreadRuntimeScope,
   classifyMessage,
+  extractAppContext,
   resolveSlackThreadOwnerHint,
   SlackSocketModeClient,
+  type SlackAppContextDto,
   type ParsedAppHomeOpened,
   type ParsedThreadContextChanged,
   type ParsedThreadStarted,
@@ -73,7 +75,7 @@ export interface SinglePlayerRuntimeDeps {
   updateBadge: () => void;
   maybeDrainInboxIfIdle: (ctx: ExtensionContext) => boolean;
   resolveThreadChannel: (threadTs: string | undefined) => Promise<string | null>;
-  setSuggestedPrompts: (channelId: string, threadTs: string) => Promise<void>;
+  setSuggestedPrompts: (channelId: string, threadTs?: string) => Promise<void>;
   publishCurrentPinetHomeTab: (userId: string, ctx: ExtensionContext) => Promise<void>;
   fetchSlackMessageByTs: (
     channel: string,
@@ -258,6 +260,12 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
 
   async function onAppHomeOpened(event: ParsedAppHomeOpened, ctx: ExtensionContext): Promise<void> {
     if (shuttingDown) return;
+    if (event.tab === "messages" && event.channelId) {
+      // agent_view: suggested prompts live at the top of the app DM (#1102).
+      await deps.setSuggestedPrompts(event.channelId);
+      return;
+    }
+    if (event.tab !== "home") return;
 
     await deps.publishCurrentPinetHomeTab(event.userId, ctx);
   }
@@ -425,6 +433,11 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
     // reaction commands (#812).
     if (!threads.has(threadTs)) {
       threads.set(threadTs, { channelId: channel, threadTs, userId, source: "slack" });
+    }
+    const appContext = isDM ? extractAppContext(evt.app_context as SlackAppContextDto) : null;
+    if (appContext) {
+      // agent_view sends what the user is viewing on each DM message (#1102).
+      threads.get(threadTs)!.context = appContext;
     }
 
     if (isDM) {
