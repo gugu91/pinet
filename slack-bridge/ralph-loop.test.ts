@@ -331,6 +331,7 @@ describe("runRalphLoopCycle snooze", () => {
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
       markTaskAssignmentsOrphanReported: () => {},
+      clearTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: (record: unknown) => {
         records.push(record);
       },
@@ -405,6 +406,7 @@ describe("runRalphLoopCycle snooze", () => {
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
       markTaskAssignmentsOrphanReported: () => {},
+      clearTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: vi.fn(),
     };
     const deps = createLoopDeps({
@@ -463,6 +465,7 @@ describe("runRalphLoopCycle snooze", () => {
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
       markTaskAssignmentsOrphanReported: () => {},
+      clearTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: vi.fn(),
     };
     const deps = createLoopDeps({
@@ -546,6 +549,7 @@ describe("runRalphLoopCycle snooze", () => {
       getMessagesByIds: () => [],
       listPinetLanes: () => [],
       markTaskAssignmentsOrphanReported: () => {},
+      clearTaskAssignmentsOrphanReported: () => {},
       recordRalphCycle: (record: unknown) => {
         records.push(record);
       },
@@ -787,7 +791,7 @@ describe("lost workers' unfinished assignments", () => {
   async function runCycles(
     db: BrokerDB,
     times: number[],
-    afterEach: (followUps: string[]) => void = () => undefined,
+    options: { deliver?: (cycle: number) => boolean; beforeCycle?: (cycle: number) => void } = {},
   ): Promise<string[][]> {
     vi.spyOn(gitMetadata, "probeGitBranch").mockResolvedValue(undefined);
     const resolve = taskAssignments.resolveTaskAssignments;
@@ -799,6 +803,7 @@ describe("lost workers' unfinished assignments", () => {
     );
     const state = createRalphLoopState();
     let followUps: string[] = [];
+    let cycle = 0;
     const deps = createLoopDeps({
       getBrokerDb: () => db,
       getBrokerAgentId: () => "broker",
@@ -806,6 +811,7 @@ describe("lost workers' unfinished assignments", () => {
         runBrokerMaintenancePass(db, { brokerAgentId: "broker", staleAfterMs: 15_000 });
       },
       trySendFollowUp: (body, onDelivered) => {
+        if (!(options.deliver?.(cycle) ?? true)) return;
         followUps.push(body);
         onDelivered();
       },
@@ -815,13 +821,14 @@ describe("lost workers' unfinished assignments", () => {
       ui: { notify: (_message: string, _level?: string): void => {} },
     } as ExtensionContext;
     const perCycle: string[][] = [];
-    for (const time of times) {
+    for (const [index, time] of times.entries()) {
+      cycle = index;
       vi.setSystemTime(time);
+      options.beforeCycle?.(index);
       followUps = [];
       state.followUpPending = false;
       await runRalphLoopCycle(ctx, state, deps);
       perCycle.push(followUps);
-      afterEach(followUps);
     }
     return perCycle;
   }
@@ -841,10 +848,12 @@ describe("lost workers' unfinished assignments", () => {
       });
       db.disconnectAgent("worker", 15_000);
 
+      // +3 and +5 min are both inside RALPH's visibility window, so the third cycle would
+      // repeat the alert if delivery were not recorded.
       const cycles = await runCycles(db, [
         start + 1 * minute,
-        start + 4 * minute,
-        start + 9 * minute,
+        start + 3 * minute,
+        start + 5 * minute,
       ]);
       const alert =
         "worker 🐦 Lost Lark (worker) died with #123 (gugu91/pinet) unfinished — reassign?";
@@ -858,6 +867,77 @@ describe("lost workers' unfinished assignments", () => {
       runBrokerMaintenancePass(db, { brokerAgentId: "broker", staleAfterMs: 15_000 });
       expect(db.getAgentById("worker")).toBeNull();
       expect(db.listTaskAssignments()).toHaveLength(0);
+    } finally {
+      db.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("retries an undelivered alert, even after the ghost leaves RALPH's window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-21T10:00:00.000Z");
+    vi.setSystemTime(start);
+    const db = new BrokerDB(":memory:");
+    db.initialize();
+    try {
+      db.registerAgent("broker", "Broker", "B", 1, { role: "broker" });
+      db.registerAgent("worker", "Busy Lark", "🐦", 2);
+      db.recordTaskAssignment("worker", 128, null, "a2a:worker", null);
+      db.disconnectAgent("worker", 15_000);
+
+      const cycles = await runCycles(
+        db,
+        [start + 3 * minute, start + 20 * minute, start + 25 * minute],
+        { deliver: (cycle) => cycle > 0 },
+      );
+      expect(cycles[0]).toEqual([]);
+      expect(cycles[1].join("\n")).toContain("died with #128 (repo unknown) unfinished");
+      expect(cycles[2].join("\n")).not.toContain("unfinished");
+    } finally {
+      db.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reports a worker again if it comes back and is then lost a second time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-21T10:00:00.000Z");
+    vi.setSystemTime(start);
+    const db = new BrokerDB(":memory:");
+    db.initialize();
+    try {
+      db.registerAgent("broker", "Broker", "B", 1, { role: "broker" });
+      db.registerAgent("worker", "Twice Lark", "🐦", 2, undefined, "host:session:/tmp/twice");
+      db.recordTaskAssignment("worker", 129, null, "a2a:worker", null);
+      db.disconnectAgent("worker", 15_000);
+
+      const cycles = await runCycles(
+        db,
+        [start + 3 * minute, start + 10 * minute, start + 14 * minute],
+        {
+          beforeCycle: (cycle) => {
+            if (cycle === 1) {
+              db.registerAgent(
+                "worker",
+                "Twice Lark",
+                "🐦",
+                3,
+                undefined,
+                "host:session:/tmp/twice",
+              );
+            }
+            if (cycle === 2) {
+              db.disconnectAgent("worker", 15_000);
+              vi.setSystemTime(start + 17 * minute);
+            }
+          },
+        },
+      );
+      expect(cycles[0].join("\n")).toContain("died with #129");
+      expect(cycles[1].join("\n")).not.toContain("unfinished");
+      expect(cycles[2].join("\n")).toContain("died with #129");
     } finally {
       db.close();
       vi.useRealTimers();
@@ -898,7 +978,7 @@ describe("lost workers' unfinished assignments", () => {
     }
   });
 
-  it("keeps the alert pending until it is actually delivered", () => {
+  it("reports only unfinished work of lost or purged workers", () => {
     const now = "2026-12-21T10:00:00.000Z";
     const assignment = {
       id: 1,
@@ -941,6 +1021,7 @@ describe("lost workers' unfinished assignments", () => {
       lines: ["worker gone left with #125 (repo unknown) unfinished — reassign?"],
       reportIds: [1],
       silentIds: [2],
+      recoveredIds: [],
     });
 
     expect(

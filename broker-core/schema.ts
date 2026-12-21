@@ -5336,6 +5336,15 @@ export class BrokerDB implements BrokerDBInterface {
     return Number(result.changes);
   }
 
+  clearTaskAssignmentsOrphanReported(ids: readonly number[]): void {
+    const clear = this.getDb().prepare(
+      "UPDATE task_assignments SET orphan_reported_at = NULL WHERE id = ?",
+    );
+    for (const id of ids) {
+      clear.run(id);
+    }
+  }
+
   markTaskAssignmentsOrphanReported(ids: readonly number[]): void {
     const mark = this.getDb().prepare(
       "UPDATE task_assignments SET orphan_reported_at = ? WHERE id = ? AND orphan_reported_at IS NULL",
