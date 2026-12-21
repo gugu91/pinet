@@ -6,6 +6,7 @@ import {
   type ReactionCommandTemplate,
 } from "./reaction-triggers.js";
 import type { SlackInteractiveInboxEvent } from "./slack-block-kit.js";
+import { agentSessionStoppedThreadKey } from "./slack-code-channels.js";
 import type { SlackToolsThreadContextPort } from "./slack-tools.js";
 import {
   buildSlackThreadRuntimeScope,
@@ -80,6 +81,7 @@ export interface SinglePlayerRuntimeDeps {
   consumeConfirmationReply: (threadTs: string, text: string) => { approved: boolean } | null;
   claimOwnedThread: (threadTs: string, channelId: string, source?: string) => void;
   beginThreadStatus?: (channelId: string, threadTs: string, status: string) => Promise<void>;
+  clearThreadStatus?: (channelId: string, threadTs: string) => Promise<void>;
 }
 
 type SinglePlayerControlContext = ExtensionContext & {
@@ -549,6 +551,17 @@ export function createSinglePlayerRuntime(deps: SinglePlayerRuntimeDeps): Single
         onAppHomeOpened: (event) => onAppHomeOpened(event, ctx),
         onMessage: (event) => onMessage(event, ctx),
         onReactionAdded: (event) => onReactionAdded(event, ctx),
+        onAgentSessionStopped: async (event) => {
+          if (shuttingDown || !deps.isUserAllowed(event.userId)) return;
+          const threadTs = agentSessionStoppedThreadKey(event);
+          const threadInfo = deps.getThreads().get(threadTs);
+          if (!threadInfo || threadInfo.channelId !== event.channel) return;
+          if ((await ensureLocalThreadOwnership(event.channel, threadTs)) !== "continue") return;
+
+          await deps.clearThreadStatus?.(event.channel, threadTs);
+          interruptSinglePlayerTurn(ctx);
+          ctx.ui.notify(`Slack stop button pressed in ${threadTs}`, "warning");
+        },
         onMemberJoinedChannel: async ({ channel, isSelf }) => {
           if (!isSelf) return;
           ctx.ui.notify(`Pinet added to channel ${channel}`, "info");

@@ -39,6 +39,16 @@ import {
   parseSlackExportBoundaryTs,
 } from "./slack-export.js";
 import { normalizeReactionName } from "./reaction-triggers.js";
+import {
+  buildCodeChannelRequest,
+  CODE_CHANNEL_OPS,
+  CODE_CHANNEL_PR_STATUSES,
+  CODE_CHANNEL_SESSION_STATUSES,
+  isCodeChannelThreadKey,
+  parseCodeChannelInfo,
+  type SlackConversationInfoDto,
+  resolveSlackReplyThreadTs,
+} from "./slack-code-channels.js";
 import { resolveScheduledWakeupFireAt } from "./scheduled-wakeups.js";
 import { fetchSlackFileToCache } from "./slack-file-access.js";
 import { extractSlackMessageFileMetadata } from "./slack-message-context.js";
@@ -261,6 +271,21 @@ const SLACK_DISPATCHER_EXAMPLES: Record<string, Array<Record<string, unknown>>> 
   ],
   create_channel: [{ action: "create_channel", args: { name: "proj-alpha" } }],
   project_create: [{ action: "project_create", args: { name: "proj-alpha", topic: "Alpha" } }],
+  code_channel: [
+    { action: "code_channel", args: { op: "create", thread_ts: "1712345678.000100" } },
+    {
+      action: "code_channel",
+      args: {
+        op: "context",
+        channel: "C0123456789",
+        items: [{ key: "branch", label: "feat/x", icon: "branch" }],
+      },
+    },
+    {
+      action: "code_channel",
+      args: { op: "archive", channel: "C0123456789", summary_ts: "1712345679.000200" },
+    },
+  ],
   canvas_comments_read: [
     { action: "canvas_comments_read", args: { canvas_id: "F0123", limit: 20 } },
   ],
@@ -946,6 +971,8 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       };
     }
 
+    // Code channel sessions are keyed by channel ID; Slack wants top-level replies there.
+    const replyThreadTs = resolveSlackReplyThreadTs(input.channel, input.threadTs);
     if (input.files && input.files.length > 0) {
       if (blocks && blocks.length > 0) {
         throw new Error(
@@ -969,7 +996,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       const uploadResult = await performSlackUploads({
         uploads,
         channelId: input.channel,
-        ...(input.threadTs ? { threadTs: input.threadTs } : {}),
+        ...(replyThreadTs ? { threadTs: replyThreadTs } : {}),
         initialComment: input.text,
         slack,
         token: getBotToken(),
@@ -996,7 +1023,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     if (blocks) {
       body.blocks = blocks;
     }
-    if (input.threadTs) body.thread_ts = input.threadTs;
+    if (replyThreadTs) body.thread_ts = replyThreadTs;
 
     const response = await slack("chat.postMessage", getBotToken(), body);
     const message = isSlackToolObject(response.message) ? response.message : null;
@@ -1076,7 +1103,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     name: "slack",
     label: "Slack",
     description:
-      "Dispatcher for non-hot Slack actions: react, read, upload, file, schedule, presence, export, post_channel, read_channel, confirm_action, delete, pin, bookmark, create_channel, project_create, canvas_comments_read, canvas_create, canvas_update, modal_open, modal_push, modal_update, and help. Use slack_inbox and slack_send for hot-path inbox/reply work.",
+      "Dispatcher for non-hot Slack actions: react, read, upload, file, schedule, presence, export, post_channel, read_channel, confirm_action, delete, pin, bookmark, create_channel, project_create, code_channel, canvas_comments_read, canvas_create, canvas_update, modal_open, modal_push, modal_update, and help. Use slack_inbox and slack_send for hot-path inbox/reply work.",
     promptSnippet:
       "Run non-hot Slack actions through a compact dispatcher. Use action='help' for the action catalogue or args.topic for a specific schema. Defaults to compact cli output; pass args.format='json' (or args.response_format='json' when the action owns format) or args.full=true for structured/full details.",
     promptGuidelines: [
@@ -1088,7 +1115,7 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
     parameters: Type.Object({
       action: Type.String({
         description:
-          "Action name: help | react | read | upload | file | schedule | presence | export | post_channel | read_channel | confirm_action | delete | pin | bookmark | create_channel | project_create | canvas_comments_read | canvas_create | canvas_update | modal_open | modal_push | modal_update",
+          "Action name: help | react | read | upload | file | schedule | presence | export | post_channel | read_channel | confirm_action | delete | pin | bookmark | create_channel | project_create | code_channel | canvas_comments_read | canvas_create | canvas_update | modal_open | modal_push | modal_update",
       }),
       args: Type.Optional(
         Type.Record(Type.String(), Type.Unknown(), {
@@ -2317,13 +2344,20 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
         throw new Error("Unknown thread.");
       }
 
-      const response = await slack("conversations.replies", getBotToken(), {
-        channel,
-        ts: params.thread_ts,
-        limit: params.limit ?? 20,
-      });
+      // A code channel session is the whole channel: read its recent history.
+      const isCodeChannel = isCodeChannelThreadKey(channel, params.thread_ts);
+      const response = await slack(
+        isCodeChannel ? "conversations.history" : "conversations.replies",
+        getBotToken(),
+        {
+          channel,
+          ...(isCodeChannel ? {} : { ts: params.thread_ts }),
+          limit: params.limit ?? 20,
+        },
+      );
 
-      const messages = response.messages as Record<string, unknown>[];
+      const fetchedMessages = response.messages as Record<string, unknown>[];
+      const messages = isCodeChannel ? [...fetchedMessages].reverse() : fetchedMessages;
       const full = params.full === true;
       const shouldDownloadFiles = params.download_files !== false;
       const formattedMessages = await Promise.all(
@@ -2739,6 +2773,127 @@ export function registerSlackTools(pi: ExtensionAPI, deps: RegisterSlackToolsDep
       return {
         content: [{ type: "text", text: `Created channel #${channel.name} (${channel.id})` }],
         details: { id: channel.id, name: channel.name },
+      };
+    },
+  });
+
+  // ─── Slack Code channels (#1102) ───────────────────────
+
+  registerSlackAction({
+    name: "slack_code_channel",
+    label: "Slack Code Channel",
+    description:
+      "Manage a Slack Code channel: a dedicated channel that is one agent session. op=create opens one (from the current Slack thread when thread_ts is given) and makes this agent its owner; inbound channel messages then arrive with thread_ts=<channel ID>, and slack_send with that thread_ts posts top-level. Other ops: info, status, rename, context (context bar/PR status), view (diff/html/block_kit/canvas/list/pull_request tab), remove_view, archive.",
+    promptSnippet:
+      "Open and drive a Slack Code channel for multi-step work: create, status, context bar, view tabs, archive.",
+    parameters: Type.Object({
+      op: Type.Union(
+        CODE_CHANNEL_OPS.map((op) => Type.Literal(op)),
+        { description: "Code channel operation." },
+      ),
+      channel: Type.Optional(
+        Type.String({ description: "Code channel ID. Required for every op except create." }),
+      ),
+      thread_ts: Type.Optional(
+        Type.String({
+          description:
+            "create: tracked Slack thread to start from. Its root message becomes the origin; Slack invites its author and posts a card there.",
+        }),
+      ),
+      name: Type.Optional(
+        Type.String({ description: "create: channel/session title (≤200 chars)." }),
+      ),
+      session_id: Type.Optional(
+        Type.String({
+          description: "create: idempotency key (≤64 chars); retries return the same channel.",
+        }),
+      ),
+      is_private: Type.Optional(
+        Type.Boolean({ description: "create: override privacy (defaults to the origin's)." }),
+      ),
+      status: Type.Optional(
+        Type.Union(
+          CODE_CHANNEL_SESSION_STATUSES.map((status) => Type.Literal(status)),
+          { description: "status: session status." },
+        ),
+      ),
+      title: Type.Optional(Type.String({ description: "rename: new session title." })),
+      items: Type.Optional(
+        Type.Array(
+          Type.Object({
+            key: Type.String(),
+            label: Type.String(),
+            icon: Type.Optional(Type.String()),
+            url: Type.Optional(Type.String()),
+          }),
+          { description: "context: context bar items (≤5), e.g. repo, branch." },
+        ),
+      ),
+      pr_status: Type.Optional(
+        Type.Union(
+          CODE_CHANNEL_PR_STATUSES.map((status) => Type.Literal(status)),
+          { description: "context: PR rollup status for the channel." },
+        ),
+      ),
+      view: Type.Optional(
+        Type.Record(Type.String(), Type.Union([Type.String(), Type.Boolean()]), {
+          description:
+            "view: agents.conversations.setView fields, e.g. {type:'diff',content,base_branch,head_branch} or {type:'pull_request',view_key,pr_url}.",
+        }),
+      ),
+      view_key: Type.Optional(Type.String({ description: "remove_view: view key." })),
+      view_id: Type.Optional(
+        Type.String({ description: "remove_view: view ID (the Code tab diff is 'code')." }),
+      ),
+      summary_ts: Type.Optional(
+        Type.String({ description: "archive: ts of the summary message posted in the channel." }),
+      ),
+    }),
+    async execute(_id, params) {
+      requireToolPolicy(
+        "slack_code_channel",
+        params.op === "create" ? params.thread_ts : params.channel,
+        `op=${params.op} | channel=${params.channel ?? ""} | thread_ts=${params.thread_ts ?? ""} | name=${params.name ?? ""}`,
+      );
+
+      const origin =
+        params.op === "create" && params.thread_ts
+          ? {
+              origin_channel: await resolveSlackTargetChannel(params.thread_ts, undefined),
+              origin_ts: params.thread_ts,
+            }
+          : {};
+      const request = buildCodeChannelRequest({ ...params, ...origin });
+      const response = await slack(request.method, getBotToken(), request.body);
+
+      if (params.op === "create") {
+        const channelId = response.channel_id as string;
+        // Claim the channel as this agent's session so its messages route here.
+        noteThreadReply(channelId, channelId);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Created code channel ${channelId}. Its messages arrive with thread_ts=${channelId}; reply with slack_send thread_ts=${channelId} (posts top-level). Archive with op=archive when done.`,
+            },
+          ],
+          details: { channel_id: channelId, thread_ts: channelId },
+        };
+      }
+
+      if (params.op === "info") {
+        const info = parseCodeChannelInfo(response as SlackConversationInfoDto);
+        return {
+          content: [{ type: "text", text: JSON.stringify(info) }],
+          details: info,
+        };
+      }
+
+      return {
+        content: [
+          { type: "text", text: `code_channel ${params.op} succeeded for ${params.channel}.` },
+        ],
+        details: { ...response },
       };
     },
   });

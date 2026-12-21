@@ -47,6 +47,27 @@ describe("setSlackThreadStatus", () => {
   });
 });
 
+describe("setSlackThreadStatus for code channels (#1102)", () => {
+  it("maps the channel session to processing and active without thread_ts", async () => {
+    const slack = vi.fn(async () => ({}));
+
+    for (const status of [DEFAULT_SLACK_THREAD_STATUS, ""]) {
+      await setSlackThreadStatus({
+        slack,
+        token: "xoxb-test",
+        channelId: "C_CODE",
+        threadTs: "C_CODE",
+        status,
+      });
+    }
+
+    expect(slack.mock.calls).toEqual([
+      ["agents.sessions.setStatus", "xoxb-test", { channel_id: "C_CODE", status: "processing" }],
+      ["agents.sessions.setStatus", "xoxb-test", { channel_id: "C_CODE", status: "active" }],
+    ]);
+  });
+});
+
 describe("SlackThreadStatusManager", () => {
   beforeEach(() => {
     vi.useFakeTimers();

@@ -18,6 +18,11 @@ import {
   type SlackInteractiveInboxEvent,
 } from "./slack-block-kit.js";
 import { extractSlackSocketDedupKey } from "./slack-socket-dedup.js";
+import {
+  parseAgentSessionStopped,
+  type AgentSessionStoppedEvent,
+  type AgentSessionStoppedEventDto,
+} from "./slack-code-channels.js";
 import { extractPiAgentThreadOwnerHint, type ThreadOwnerHint } from "./broker/router.js";
 
 export {
@@ -278,13 +283,17 @@ export function classifyMessage(
   const channel = evt.channel as string;
   const channelType = evt.channel_type as string | undefined;
 
-  const isKnown = !!threadTs && (isKnownThread?.(threadTs) ?? trackedThreadIds.has(threadTs));
+  const isKnownThreadKey = (key: string) => isKnownThread?.(key) ?? trackedThreadIds.has(key);
+  // A tracked code channel is keyed by its channel ID (#1102): every message in
+  // it, top-level or threaded, belongs to the one channel session.
+  const isCodeChannel = !!channel && isKnownThreadKey(channel);
+  const isKnown = isCodeChannel || (!!threadTs && isKnownThreadKey(threadTs));
   const isDM = channelType === "im";
   const isMention = botUserId != null && text.includes(`<@${botUserId}>`);
 
   if (!isKnown && !isDM && !isMention) return { relevant: false };
 
-  const effectiveTs = threadTs ?? (evt.ts as string);
+  const effectiveTs = isCodeChannel ? channel : (threadTs ?? (evt.ts as string));
   const isChannelMention = isMention && !isDM && !isKnown;
   const cleanText = isChannelMention && botUserId ? stripBotMention(text, botUserId) : text;
   const slackFiles = extractSlackMessageFileMetadata(evt.files);
@@ -551,6 +560,7 @@ export interface SlackSocketModeClientConfig {
   onThreadContextChanged?: (event: ParsedThreadContextChanged) => Promise<void> | void;
   onMessage?: (event: Record<string, unknown>) => Promise<void> | void;
   onReactionAdded?: (event: Record<string, unknown>) => Promise<void> | void;
+  onAgentSessionStopped?: (event: AgentSessionStoppedEvent) => Promise<void> | void;
   onMemberJoinedChannel?: (event: { channel: string; isSelf: boolean }) => Promise<void> | void;
   onAppHomeOpened?: (event: ParsedAppHomeOpened) => Promise<void> | void;
   onInteractive?: (event: SlackInteractiveInboxEvent) => Promise<void> | void;
@@ -742,6 +752,13 @@ export class SlackSocketModeClient {
         case "reaction_added":
           await this.config.onReactionAdded?.(evt);
           break;
+        case "agent_session_stopped": {
+          const parsed = parseAgentSessionStopped(evt as AgentSessionStoppedEventDto);
+          if (parsed) {
+            await this.config.onAgentSessionStopped?.(parsed);
+          }
+          break;
+        }
         case "member_joined_channel": {
           const parsed = parseMemberJoinedChannel(evt, this.botUserId);
           if (parsed) {

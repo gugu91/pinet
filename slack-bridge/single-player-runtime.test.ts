@@ -479,6 +479,36 @@ describe("single-player-runtime", () => {
     );
   });
 
+  it("interrupts the owned code channel session from Slack's stop button (#1102)", async () => {
+    const state: TestState = {
+      threads: new Map(),
+      pendingEyes: new Map(),
+      unclaimedThreads: new Set(),
+      inbox: [],
+      lastDmChannel: null,
+    };
+    const abort = vi.fn();
+    const ctx = Object.assign(createContext(), { isIdle: () => false, abort });
+    const clearThreadStatus = vi.fn(async () => {});
+    const { deps } = createDeps(state, { clearThreadStatus });
+    state.threads.set("C_CODE", {
+      channelId: "C_CODE",
+      threadTs: "C_CODE",
+      userId: "U_TARGET",
+      source: "slack",
+    });
+    const runtime = createSinglePlayerRuntime(deps);
+    await runtime.connect(ctx);
+    const socketConfig = socketState.config as SlackSocketModeClientConfig | null;
+
+    await socketConfig?.onAgentSessionStopped?.({ channel: "C_OTHER", userId: "U1", eventTs: "1" });
+    expect(abort).not.toHaveBeenCalled();
+
+    await socketConfig?.onAgentSessionStopped?.({ channel: "C_CODE", userId: "U1", eventTs: "2" });
+    expect(clearThreadStatus).toHaveBeenCalledWith("C_CODE", "C_CODE");
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves file-share metadata on inbound Slack messages", async () => {
     const state: TestState = {
       threads: new Map(),

@@ -12,6 +12,7 @@ import {
 } from "./slack.js";
 import { SlackSocketModeClient, type SlackThreadContext } from "../../slack-access.js";
 import type { OutboundMessage } from "./types.js";
+import type { AgentSessionStoppedEvent } from "../../slack-code-channels.js";
 
 async function waitForAssertion(assertion: () => void, attempts = 50): Promise<void> {
   let lastError: unknown;
@@ -621,8 +622,8 @@ describe("classifyMessage", () => {
     expect(isKnownThread).toHaveBeenCalledWith("800.900");
   });
 
-  it("does not call isKnownThread for messages without thread_ts", () => {
-    const isKnownThread = vi.fn(() => true);
+  it("checks only the code channel key, never the message ts, for messages without thread_ts", () => {
+    const isKnownThread = vi.fn((key: string) => key === "900.100");
     const evt = {
       type: "message",
       user: "U1",
@@ -633,7 +634,7 @@ describe("classifyMessage", () => {
     };
     const result = classifyMessage(evt, botId, emptyTracked, isKnownThread);
     expect(result).toEqual({ relevant: false });
-    expect(isKnownThread).not.toHaveBeenCalled();
+    expect(isKnownThread.mock.calls).toEqual([["C1"]]);
   });
 
   it("works without isKnownThread callback (backward compatible)", () => {
@@ -3897,5 +3898,111 @@ describe("SlackAdapter — reconnect scheduling", () => {
     vi.advanceTimersByTime(RECONNECT_DELAY_MS * 2);
 
     expect(adapter.isConnected()).toBe(false);
+  });
+});
+
+describe("SlackAdapter — Slack Code channels (#1102)", () => {
+  let originalFetch: typeof globalThis.fetch;
+  let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  let calls: Array<{ method: string; body: Record<string, string> }>;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    calls = [];
+    fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const rawBody = typeof init?.body === "string" ? init.body : "";
+      const body: Record<string, string> = rawBody.startsWith("{")
+        ? JSON.parse(rawBody)
+        : Object.fromEntries(new URLSearchParams(rawBody));
+      const method = String(input).replace("https://slack.com/api/", "");
+      calls.push({ method, body });
+      const data = method === "users.info" ? { user: { real_name: "Thomas" } } : {};
+      return new Response(JSON.stringify({ ok: true, ...data }), { status: 200 });
+    });
+    globalThis.fetch = fetchMock;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("routes un-mentioned top-level and threaded messages in a known code channel to the channel key", () => {
+    const isKnownThread = (key: string) => key === "C_CODE";
+    for (const evt of [
+      { type: "message", user: "U1", text: "run the tests", channel: "C_CODE", ts: "5.1" },
+      {
+        type: "message",
+        user: "U1",
+        text: "and this",
+        channel: "C_CODE",
+        thread_ts: "5.1",
+        ts: "5.2",
+      },
+    ]) {
+      expect(classifyMessage(evt, "U_BOT", new Set(), isKnownThread)).toMatchObject({
+        relevant: true,
+        threadTs: "C_CODE",
+        channel: "C_CODE",
+        messageTs: evt.ts,
+      });
+    }
+    expect(
+      classifyMessage(
+        { type: "message", user: "U1", text: "hi", channel: "C_OTHER", ts: "6.1" },
+        "U_BOT",
+        new Set(),
+        isKnownThread,
+      ),
+    ).toEqual({ relevant: false });
+  });
+
+  it("posts code channel replies top-level and sets the channel session status", async () => {
+    const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+
+    await adapter.send({ threadId: "C_CODE", channel: "C_CODE", text: "done" });
+    await waitForAssertion(() =>
+      expect(calls.map((call) => call.method)).toContain("agents.sessions.setStatus"),
+    );
+
+    const post = calls.find((call) => call.method === "chat.postMessage");
+    expect(post?.body).not.toHaveProperty("thread_ts");
+    expect(calls.find((call) => call.method === "agents.sessions.setStatus")?.body).toEqual({
+      channel_id: "C_CODE",
+      status: "active",
+    });
+    expect(calls.map((call) => call.method)).not.toContain("assistant.threads.setStatus");
+  });
+
+  it("turns the Slack stop button into an interrupt for an owned thread and leaves processing", async () => {
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+      isReactionThreadAuthorized: (threadTs, channelId) =>
+        threadTs === "C_CODE" && channelId === "C_CODE",
+    });
+    const handler = vi.fn();
+    adapter.onInbound(handler);
+    // The socket client calls this private handler for agent_session_stopped events.
+    const stop = (event: AgentSessionStoppedEvent): Promise<void> =>
+      Reflect.apply(Reflect.get(adapter, "onAgentSessionStopped"), adapter, [event]);
+
+    await stop({ channel: "C_CODE", userId: "U1", eventTs: "7.1" });
+
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "C_CODE",
+        channel: "C_CODE",
+        metadata: expect.objectContaining({ command: "interrupt", slackAgentSessionStopped: true }),
+      }),
+    );
+    expect(calls.find((call) => call.method === "agents.sessions.setStatus")?.body).toEqual({
+      channel_id: "C_CODE",
+      status: "active",
+    });
+
+    handler.mockClear();
+    await stop({ channel: "C_OTHER", threadTs: "8.1", userId: "U1", eventTs: "8.2" });
+    expect(handler).not.toHaveBeenCalled();
   });
 });
