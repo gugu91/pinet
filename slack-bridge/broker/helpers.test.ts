@@ -816,6 +816,28 @@ describe("BrokerDB", () => {
     expect(updated[0].prNumber).toBe(201);
   });
 
+  it("deletes task assignments once their agent is purged from the registry", () => {
+    db.registerAgent("live", "Live", "🟢", 1);
+    db.registerAgent("resumable", "Resumable", "🟡", 2);
+    db.registerAgent("gone", "Gone", "⚪️", 3);
+    db.recordTaskAssignment("live", 1, null, "a2a:broker:live", null);
+    db.recordTaskAssignment("resumable", 2, null, "a2a:broker:resumable", null);
+    db.recordTaskAssignment("gone", 3, null, "a2a:broker:gone", null);
+    db.disconnectAgent("resumable", 60_000);
+    db.unregisterAgent("gone");
+
+    expect(db.deleteOrphanedTaskAssignments()).toBe(0);
+
+    expect(db.purgeDisconnectedAgents(0)).toEqual(["gone"]);
+    expect(db.deleteOrphanedTaskAssignments()).toBe(1);
+    expect(
+      db
+        .listTaskAssignments()
+        .map((assignment) => assignment.agentId)
+        .sort(),
+    ).toEqual(["live", "resumable"]);
+  });
+
   it("does not reset tracked progress when the broker sends a reminder on the same branch", () => {
     db.registerAgent("worker-1", "Hyper Horse", "🐎", 100);
 

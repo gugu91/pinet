@@ -5289,6 +5289,18 @@ export class BrokerDB implements BrokerDBInterface {
     return rowToTaskAssignment(row);
   }
 
+  /**
+   * Assignments are keyed by agent id. A worker that reconnects after its row was purged
+   * registers a fresh id, so a purged agent's assignments can only go stale. This runs every
+   * pass rather than only after a purge, so rows orphaned before this fix also get cleared.
+   */
+  deleteOrphanedTaskAssignments(): number {
+    const result = this.getDb()
+      .prepare("DELETE FROM task_assignments WHERE agent_id NOT IN (SELECT id FROM agents)")
+      .run();
+    return Number(result.changes);
+  }
+
   listTaskAssignments(): TaskAssignmentInfo[] {
     const db = this.getDb();
     const rows = db
