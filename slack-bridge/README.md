@@ -40,7 +40,7 @@ npm install @pinet/slack-bridge
 6. If you want a different Slack command, change `features.slash_commands[0].command` before creating and set `slackCommandName` or `slackCommandNames` in `settings.json`
 7. Select 'Create'
 
-The manifest configures Socket Mode, the assistant view, bot scopes, event subscriptions, and slash commands automatically.
+The manifest configures Socket Mode, Slack's agent view, bot scopes, event subscriptions, and slash commands automatically.
 
 ### Get your tokens
 
@@ -59,11 +59,11 @@ The manifest includes these scopes:
 app_mentions:read    assistant:write      bookmarks:read
 bookmarks:write      canvases:read        canvases:write
 channels:history     channels:read        chat:write
-commands             files:read           files:write
-groups:history       groups:read          im:history
-im:read              im:write             pins:read
-pins:write           reactions:read       reactions:write
-users:read
+code_channels:manage commands             files:read
+files:write          groups:history       groups:read
+im:history           im:read              im:write
+pins:read            pins:write           reactions:read
+reactions:write      users:read
 ```
 
 The `commands` scope enables slash commands. The `files:read` scope is needed because Slack uses `files.info` for canvas comment pagination.

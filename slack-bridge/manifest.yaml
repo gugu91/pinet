@@ -19,8 +19,11 @@ features:
       description: Show the Pinet broker roster and current work
       usage_hint: "agents list [all]"
       should_escape: false
-  assistant_view:
-    assistant_description: Pi coding agent
+  # Slack's agent experience (#1102). It replaces assistant_view, which Slack
+  # retires in February 2027. Switching an existing app to agent_view cannot
+  # be undone.
+  agent_view:
+    agent_description: Pi coding agent
     suggested_prompts: []
   # Slack Code channels (#1102). Socket Mode delivers agent slash commands, so
   # no slash_command_url is needed.
@@ -65,6 +68,8 @@ settings:
       - message.groups
       - message.im
       - agent_session_stopped
+      # Without this subscription Slack does not put app_context on DMs.
+      - app_context_changed
   interactivity:
     is_enabled: true
   org_deploy_enabled: false
