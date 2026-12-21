@@ -40,9 +40,11 @@ cyberM:
 - bot scope `code_channels:manage`
 - bot event `agent_session_stopped`
 
-The `assistant_view` → `agent_view` switch was **not** needed and was not made (it is
-irreversible). The reinstall kept the same bot token. `slack-bridge/manifest.yaml` carries
-the same three additions so `pnpm deploy:slack` and fresh installs match.
+The `assistant_view` → `agent_view` switch was not needed for code channels and was made
+later, after Stage A (#1142) and a sandbox E2E on both views. The live app was switched via
+`apps.manifest.update` with `app_context_changed` added. The switch cannot be undone; no
+reinstall was needed and the bot token was unchanged. `slack-bridge/manifest.yaml` matches
+the live app so `pnpm deploy:slack` and fresh installs agree.
 
 ## Design
 
@@ -161,6 +163,6 @@ traffic was diverted from the running broker.
   `message.im` when present (agent_view). Suggested prompts are set without `thread_ts`
   when the app DM's Messages tab opens. The #1100 guard only suppresses replies under
   `assistant_app_thread` roots, which agent_view no longer creates.
-- Switch the app to `agent_view` (irreversible) after a sandbox test.
+- ~~Switch the app to `agent_view` (irreversible) after a sandbox test.~~ Done (#1143).
 - Per-agent display identity via `chat:write.customize` (`username`/`icon_emoji` on posts
   and session status).

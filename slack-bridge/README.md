@@ -471,6 +471,8 @@ Deploy the Slack manifest:
 pnpm deploy:slack
 ```
 
+This applies `manifest.yaml` to your app directly. The manifest uses Slack's `agent_view`. Switching an app from `assistant_view` to `agent_view` cannot be undone; see the upgrade notes in `CHANGELOG.md`.
+
 ## Security
 
 ### Default-deny access

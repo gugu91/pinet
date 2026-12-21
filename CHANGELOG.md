@@ -21,7 +21,7 @@ version bumps and publish scope.
 ### Upgrade notes
 
 - **Update Pinet before switching the Slack app.** Releases before #1142 keep working on `agent_view` through Slack's compatibility layer, but without suggested prompts or DM context.
-- **The switch cannot be undone.** In the app's manifest editor (or with `pnpm deploy:slack`), replace `assistant_view` with `agent_view`, keeping `agent_description` and `suggested_prompts`, and add the `app_context_changed` bot event. The manifest change needs no reinstall and keeps the bot token; the new scopes in #1141 do need a reinstall. Existing assistant threads keep working.
+- **The switch cannot be undone.** Running `pnpm deploy:slack` from this release switches the app straight away, so update Pinet first. To switch by hand instead, replace `assistant_view` with `agent_view` in the app's manifest editor, keeping `agent_description` and `suggested_prompts`, and add the `app_context_changed` bot event. The manifest change needs no reinstall and keeps the bot token; the new scopes in #1141 do need a reinstall. Existing assistant threads keep working.
 - **To try it first,** create a second app from the manifest in a test workspace, or in the same workspace under another name.
 
 ## [0.2.28] - 2026-11-11
