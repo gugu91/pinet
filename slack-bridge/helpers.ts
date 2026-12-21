@@ -1671,6 +1671,12 @@ export const DEFAULT_RALPH_LOOP_IDLE_WITH_WORK_THRESHOLD_MS = 60_000;
 export const DEFAULT_RALPH_LOOP_NUDGE_COOLDOWN_MS = 5 * 60_000;
 export const DEFAULT_RALPH_LOOP_FOLLOW_UP_COOLDOWN_MS = 60_000;
 export const DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS = 5 * 60_000;
+/**
+ * How long a lost worker gets to reconnect before RALPH flags it as a ghost. The broker client
+ * retries with backoff capped at 30s, so this allows several attempts.
+ */
+// agent-default (not a user rule): 2026-12-21
+export const DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS = 2 * 60_000;
 export const MIN_RALPH_LOOP_INTERVAL_MS = 1_000;
 export const MAX_RALPH_LOOP_INTERVAL_MS = 2_147_483_647;
 export const DEFAULT_RALPH_SNOOZE_DURATION_MS = 30 * 60_000;
@@ -1730,6 +1736,7 @@ export interface RalphLoopAgentWorkload extends AgentVisibilityInput {
 export interface RalphLoopEvaluationOptions extends AgentVisibilityOptions {
   idleWithWorkThresholdMs?: number;
   stuckWorkingThresholdMs?: number;
+  reconnectGraceMs?: number;
   pendingBacklogCount?: number;
   currentBranch?: string | null;
   expectedMainBranch?: string;
@@ -1763,6 +1770,7 @@ export function evaluateRalphLoopCycle(
     options.idleWithWorkThresholdMs ?? DEFAULT_RALPH_LOOP_IDLE_WITH_WORK_THRESHOLD_MS;
   const stuckWorkingThresholdMs =
     options.stuckWorkingThresholdMs ?? DEFAULT_RALPH_LOOP_STUCK_WORKING_THRESHOLD_MS;
+  const reconnectGraceMs = options.reconnectGraceMs ?? DEFAULT_RALPH_LOOP_RECONNECT_GRACE_MS;
   const pendingBacklogCount = options.pendingBacklogCount ?? 0;
   const expectedMainBranch = options.expectedMainBranch ?? "main";
   const brokerAgentId = options.brokerAgentId;
@@ -1784,9 +1792,18 @@ export function evaluateRalphLoopCycle(
       continue;
     }
 
+    // A clean unregister clears the resumable lease to null, whereas a dropped socket always
+    // gets one, so a null lease on a disconnected agent means it left on purpose.
+    if (workload.disconnectedAt != null && workload.resumableUntil === null) {
+      continue;
+    }
+
     const display = buildAgentDisplayInfo(workload, options);
     if (display.health === "ghost") {
-      ghostAgentIds.push(workload.id);
+      const lostSinceMs = parseIsoMs(workload.disconnectedAt) ?? parseIsoMs(workload.lastHeartbeat);
+      if (lostSinceMs == null || nowMs - lostSinceMs >= reconnectGraceMs) {
+        ghostAgentIds.push(workload.id);
+      }
       continue;
     }
 

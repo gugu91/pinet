@@ -2737,12 +2737,14 @@ describe("evaluateRalphLoopCycle", () => {
           lastSeen: "2026-04-01T00:00:00.000Z",
           lastHeartbeat: "2026-04-01T00:00:00.000Z",
           disconnectedAt: "2026-04-01T00:00:10.000Z",
+          resumableUntil: "2026-04-01T00:00:25.000Z",
           pendingInboxCount: 0,
           ownedThreadCount: 1,
         },
       ],
       {
         now: Date.parse("2026-04-01T00:02:00.000Z"),
+        reconnectGraceMs: 60_000,
         idleWithWorkThresholdMs: 60_000,
         heartbeatTimeoutMs: 15_000,
         heartbeatIntervalMs: 5_000,
@@ -2762,6 +2764,42 @@ describe("evaluateRalphLoopCycle", () => {
     expect(result.anomalies).toContain("broker heartbeat timer is not running");
     expect(result.anomalies).toContain("broker maintenance timer is not running");
     expect(result.anomalies.some((item) => item.includes("expected `main`"))).toBe(true);
+  });
+
+  it("treats a clean exit as departed and gives lost workers a reconnect grace", () => {
+    const lostWorker = (id: string, lostAt: string, resumableUntil: string | null) => ({
+      emoji: "👻",
+      name: id,
+      id,
+      status: "idle" as const,
+      metadata: { role: "worker" },
+      lastSeen: lostAt,
+      lastHeartbeat: lostAt,
+      disconnectedAt: lostAt,
+      resumableUntil,
+      pendingInboxCount: 0,
+      ownedThreadCount: 0,
+    });
+    const result = evaluateRalphLoopCycle(
+      [
+        lostWorker("departed", "2026-04-01T00:00:00.000Z", null),
+        lostWorker("reconnecting", "2026-04-01T00:01:00.000Z", "2026-04-01T00:01:15.000Z"),
+        lostWorker("lost", "2026-04-01T00:00:00.000Z", "2026-04-01T00:00:15.000Z"),
+        {
+          ...lostWorker("silent", "2026-04-01T00:01:00.000Z", null),
+          disconnectedAt: null,
+        },
+      ],
+      {
+        now: Date.parse("2026-04-01T00:02:00.000Z"),
+        reconnectGraceMs: 90_000,
+        heartbeatTimeoutMs: 15_000,
+        heartbeatIntervalMs: 5_000,
+      },
+    );
+
+    expect(result.ghostAgentIds).toEqual(["lost"]);
+    expect(result.anomalies).toEqual(["ghost agents detected: lost"]);
   });
 
   it("does not flag connected agents as ghosts when only the heartbeat is stale but lastSeen is fresh", () => {
