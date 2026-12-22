@@ -444,3 +444,62 @@ it("aborts a follower's run mid-tool-call when Slack Stop is pressed on its thre
   await new Promise((resolve) => setTimeout(resolve, 2500));
   expect(vi.mocked(pi.sendUserMessage)).toHaveBeenCalledTimes(1);
 }, 40_000);
+
+it("re-runs the other thread's work when Slack Stop aborts a two-thread batch (#1102)", async () => {
+  const { root, db } = await startBroker();
+  const { pi, events, commands, context } = loadExtension(root);
+  let idle = true;
+  const abort = vi.fn();
+  Object.assign(context, { isIdle: () => idle, abort });
+  await events.get("session_start")!({}, context);
+  await commands.get("pinet")!.handler("follow", context);
+  await expect.poll(() => db.getAgents().length, { timeout: 10_000 }).toBe(1);
+  const agentId = db.getAgents()[0].id;
+  let eventTs = 0;
+  const inbound = (
+    threadId: string,
+    text: string,
+    metadata: Record<string, string | boolean> = {},
+  ) => ({
+    source: "slack",
+    threadId,
+    channel: "D1",
+    userId: "U1",
+    text,
+    timestamp: `${threadId}${++eventTs}`,
+    metadata: { channel: "D1", ...metadata },
+  });
+  db.claimThread("100.1", agentId, "slack", "D1");
+  db.claimThread("200.1", agentId, "slack", "D1");
+  db.queueMessage(agentId, inbound("100.1", "count slowly to 40"));
+  db.queueMessage(agentId, inbound("200.1", "summarise the README"));
+  await expect
+    .poll(() => vi.mocked(pi.sendUserMessage).mock.calls.length, { timeout: 10_000 })
+    .toBe(1);
+  const batch = String(vi.mocked(pi.sendUserMessage).mock.calls[0]![0]);
+  expect(batch).toContain("[thread 100.1]");
+  expect(batch).toContain("[thread 200.1]");
+  await events.get("input")!({ source: "extension", text: batch }, context);
+  await events.get("turn_start")!({}, context);
+  idle = false;
+
+  const stop = {
+    type: "pinet:control",
+    action: "interrupt",
+    kind: "pinet_control",
+    command: "interrupt",
+    slackAgentSessionStopped: true,
+  };
+  db.queueMessage(agentId, inbound("100.1", stop.type, stop));
+  await expect.poll(() => abort.mock.calls.length, { timeout: 10_000 }).toBe(1);
+
+  // The aborted run ends; only thread 200.1's message runs again.
+  idle = true;
+  await events.get("agent_end")!({}, context);
+  await expect
+    .poll(() => vi.mocked(pi.sendUserMessage).mock.calls.length, { timeout: 10_000 })
+    .toBe(2);
+  const rerun = String(vi.mocked(pi.sendUserMessage).mock.calls[1]![0]);
+  expect(rerun).toContain("[thread 200.1]");
+  expect(rerun).not.toContain("[thread 100.1]");
+}, 40_000);

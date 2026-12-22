@@ -22,6 +22,9 @@ export interface SlackToolPolicyRuntimeDeps {
   updateThreadStatus?: (channel: string, threadTs: string, status: string) => Promise<void>;
   /** Mark every thread this agent set processing as ready (#1102). */
   clearAllThreadStatuses?: () => Promise<void>;
+  /** A Slack Stop held until its run starts has now started: act on it (#1102). */
+  onHeldSlackStop?: (threadTs: string) => void;
+  now?: () => number;
 }
 
 export interface SlackToolPolicyRuntime {
@@ -37,7 +40,18 @@ export interface SlackToolPolicyRuntime {
     toolName: string;
     input: Record<string, unknown>;
   }) => Promise<{ block: true; reason: string } | undefined>;
+  /** True when the current run, or the prompt starting it, covers this Slack thread. */
+  isWorkingOnThread: (threadTs: string) => boolean;
+  /**
+   * Hold a Slack Stop for a thread whose prompt was delivered but whose run has
+   * not started; returns false when no delivered prompt covers the thread.
+   */
+  holdSlackStopUntilRunStarts: (threadTs: string) => boolean;
 }
+
+// agent-default (not a user rule): 2026-12-22 — a held Stop only applies to a
+// run that starts soon after it; a delivered prompt starts within milliseconds.
+const HELD_SLACK_STOP_TTL_MS = 30_000;
 
 export function createSlackToolPolicyRuntime(
   deps: SlackToolPolicyRuntimeDeps,
@@ -48,6 +62,7 @@ export function createSlackToolPolicyRuntime(
   // Slack threads this run is working on, kept until agent_end so progress
   // refreshes their sessions on every turn of a long run (#1102).
   let runThreads: PendingSlackToolPolicyTurn["threads"] = [];
+  const heldSlackStops = new Map<string, number>();
 
   function deliverTrackedSlackFollowUpMessage(options: {
     prompt: string;
@@ -77,6 +92,16 @@ export function createSlackToolPolicyRuntime(
     nextSlackToolPolicyTurn = null;
     const threads = activeSlackToolPolicyTurn?.threads ?? [];
     runThreads = [...runThreads, ...threads];
+    const now = (deps.now ?? Date.now)();
+    for (const [threadTs, heldAt] of heldSlackStops) {
+      if (now - heldAt > HELD_SLACK_STOP_TTL_MS) heldSlackStops.delete(threadTs);
+    }
+    const held = threads.find((thread) => heldSlackStops.has(thread.threadTs));
+    if (held) {
+      heldSlackStops.clear();
+      deps.onHeldSlackStop?.(held.threadTs);
+      return;
+    }
     // Every Slack thread in the batch is being worked on, not just a single-thread turn's.
     await Promise.all(
       threads.map((thread) =>
@@ -146,7 +171,29 @@ export function createSlackToolPolicyRuntime(
     });
   }
 
+  function holdSlackStopUntilRunStarts(threadTs: string): boolean {
+    const covers = (turn: PendingSlackToolPolicyTurn | null) =>
+      turn?.threads.some((thread) => thread.threadTs === threadTs) ?? false;
+    if (!covers(nextSlackToolPolicyTurn) && !pendingSlackToolPolicyTurns.some(covers)) {
+      return false;
+    }
+    heldSlackStops.set(threadTs, (deps.now ?? Date.now)());
+    return true;
+  }
+
+  function isWorkingOnThread(threadTs: string): boolean {
+    const covers = (turn: PendingSlackToolPolicyTurn | null) =>
+      turn?.threads.some((thread) => thread.threadTs === threadTs) ?? false;
+    return (
+      runThreads.some((thread) => thread.threadTs === threadTs) ||
+      covers(activeSlackToolPolicyTurn) ||
+      covers(nextSlackToolPolicyTurn)
+    );
+  }
+
   return {
+    isWorkingOnThread,
+    holdSlackStopUntilRunStarts,
     deliverTrackedSlackFollowUpMessage,
     onInput,
     onTurnStart,

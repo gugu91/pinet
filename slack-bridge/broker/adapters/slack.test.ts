@@ -4216,6 +4216,29 @@ describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
     );
   });
 
+  it("starts a session for a fresh DM but not for a stale replay", async () => {
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+    });
+    adapter.onInbound(vi.fn());
+    const dm = (ts: string) =>
+      Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+        { type: "message", channel_type: "im", user: "U1", text: "hi", channel: "D1", ts },
+      ]);
+    const sessionThreads = () =>
+      calls
+        .filter((call) => call.method === "agents.sessions.setStatus")
+        .map((call) => call.body.thread_ts);
+
+    const staleTs = (Date.now() / 1000 - 60 * 60).toFixed(6); // the broker drops it
+    const freshTs = (Date.now() / 1000).toFixed(6);
+    await dm(staleTs);
+    await dm(freshTs);
+    await waitForAssertion(() => expect(sessionThreads()).toEqual([freshTs]));
+  });
+
   it("does not re-end a session a worker already ended through the broker", async () => {
     const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
     const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;

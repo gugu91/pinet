@@ -97,7 +97,12 @@ export function discardQueuedSlackThreadMessages(
   return { removed, brokerInboxIds };
 }
 
-export type SlackStopOutcome = "aborted" | "cancelled_queued" | "not_running" | "still_running";
+export type SlackStopOutcome =
+  | "aborted"
+  | "held_until_run_starts"
+  | "cancelled_queued"
+  | "not_running"
+  | "still_running";
 
 export interface SlackStopDeps {
   /** True while the current agent run is working on this Slack thread. */
@@ -108,15 +113,24 @@ export interface SlackStopDeps {
   discardQueuedThreadMessages: (threadTs: string) => number;
   /** Put the session back to working when Stop could not interrupt the run. */
   markThreadWorking: (channel: string, threadTs: string) => Promise<void>;
+  /**
+   * After an abort, put the run's messages from other threads back in the inbox,
+   * so their work runs again instead of being lost; returns how many.
+   */
+  requeueOtherThreadMessages: (stoppedThreadTs: string) => number;
+  /** Hold the Stop when the thread's prompt was delivered but its run has not started. */
+  holdUntilRunStarts: (threadTs: string) => boolean;
   notify: (message: string, level: "info" | "warning") => void;
 }
 
 /**
  * Act on a Slack Stop for one thread. Stop interrupts the current run only when
- * that run is working on the stopped thread, so it never kills unrelated work;
- * it always cancels that thread's queued messages. If the run cannot be
- * interrupted, the session is set back to working, so Slack does not show the
- * agent as stopped while it carries on.
+ * that run is working on the stopped thread; messages from other threads in that
+ * run go back in the inbox, so unrelated work is not lost. It always cancels the
+ * stopped thread's queued messages. A Stop that lands after the thread's prompt
+ * was delivered but before its run started is held and applied when it starts.
+ * If the run cannot be interrupted, the session is set back to working, so Slack
+ * does not show the agent as stopped while it carries on.
  */
 export function handleSlackStopRequest(
   stop: SlackStopRequest,
@@ -126,8 +140,10 @@ export function handleSlackStopRequest(
   if (!deps.isIdle() && deps.isRunWorkingOnThread(stop.threadTs)) {
     try {
       deps.abort();
+      const requeued = deps.requeueOtherThreadMessages(stop.threadTs);
       deps.notify(
-        `Slack Stop pressed in ${stop.threadTs}: interrupted the current run.`,
+        `Slack Stop pressed in ${stop.threadTs}: interrupted the current run` +
+          (requeued > 0 ? `; ${requeued} message(s) from other threads will run again.` : "."),
         "warning",
       );
       return "aborted";
@@ -142,6 +158,7 @@ export function handleSlackStopRequest(
       return "still_running";
     }
   }
+  if (deps.holdUntilRunStarts(stop.threadTs)) return "held_until_run_starts";
   if (discarded > 0) {
     deps.notify(
       `Slack Stop pressed in ${stop.threadTs}: cancelled ${discarded} queued message${discarded === 1 ? "" : "s"}.`,

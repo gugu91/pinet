@@ -99,6 +99,8 @@ describe("handleSlackStopRequest", () => {
     abort: vi.fn(),
     discardQueuedThreadMessages: () => 0,
     markThreadWorking: vi.fn(async () => undefined),
+    requeueOtherThreadMessages: vi.fn(() => 0),
+    holdUntilRunStarts: vi.fn(() => false),
     notify: vi.fn(),
     ...overrides,
   });
@@ -107,6 +109,21 @@ describe("handleSlackStopRequest", () => {
     const d = deps();
     expect(handleSlackStopRequest({ threadTs: "100.1", channel: "D1" }, d)).toBe("aborted");
     expect(d.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts other threads' messages from the aborted run back in the inbox", () => {
+    const d = deps({ requeueOtherThreadMessages: vi.fn(() => 1) });
+    expect(handleSlackStopRequest({ threadTs: "100.1", channel: "D1" }, d)).toBe("aborted");
+    expect(d.requeueOtherThreadMessages).toHaveBeenCalledWith("100.1");
+    expect(d.notify).toHaveBeenCalledWith(expect.stringContaining("will run again"), "warning");
+  });
+
+  it("holds a Stop that lands after the thread's prompt was delivered but before its run starts", () => {
+    const d = deps({ isIdle: () => true, holdUntilRunStarts: vi.fn(() => true) });
+    expect(handleSlackStopRequest({ threadTs: "100.1", channel: "D1" }, d)).toBe(
+      "held_until_run_starts",
+    );
+    expect(d.abort).not.toHaveBeenCalled();
   });
 
   it("leaves a run on another thread alone and cancels the stopped thread's queue", () => {

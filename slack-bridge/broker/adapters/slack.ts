@@ -56,6 +56,7 @@ import {
   type SlackConversationInfoDto,
 } from "../../slack-code-channels.js";
 import { performSlackUploads, prepareSlackUpload } from "../../slack-upload.js";
+import { isStaleSlackMessage } from "../../stale-slack-messages.js";
 import type {
   AdapterCapabilityRequest,
   AdapterCapabilityResult,
@@ -939,15 +940,19 @@ export class SlackAdapter implements MessageAdapter {
       }
     }
 
-    const owner = this.config.agentDisplayIdentity
-      ? this.config.getThreadOwnerIdentity?.(threadTs)
-      : null;
-    void this.threadStatuses.begin(
-      channel,
-      threadTs,
-      DEFAULT_SLACK_THREAD_STATUS,
-      owner ? buildSlackAgentIdentity(owner.name, owner.emoji) : undefined,
-    );
+    // The broker drops stale replays before any agent sees them, so nothing
+    // would end a session begun for one (#1102).
+    if (!isStaleSlackMessage({ source: "slack", timestamp: messageTs })) {
+      const owner = this.config.agentDisplayIdentity
+        ? this.config.getThreadOwnerIdentity?.(threadTs)
+        : null;
+      void this.threadStatuses.begin(
+        channel,
+        threadTs,
+        DEFAULT_SLACK_THREAD_STATUS,
+        owner ? buildSlackAgentIdentity(owner.name, owner.emoji) : undefined,
+      );
+    }
     void this.addReaction(channel, messageTs, "eyes");
     const pending = this.pendingEyes.get(threadTs) ?? [];
     pending.push({ channel, messageTs });

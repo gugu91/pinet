@@ -81,6 +81,8 @@ export type AgentMessageCallback = (
 ) => void;
 
 export type AgentStatusChangeCallback = (agentId: string, status: "working" | "idle") => void;
+/** An agent re-registered from a new process: whatever its old process left running is gone. */
+export type AgentProcessRestartCallback = (agentId: string) => void;
 
 function toClientAgentInfo(agent: AgentInfo): ClientAgentInfo {
   const { stableId, ...clientAgent } = agent;
@@ -238,6 +240,7 @@ export class BrokerSocketServer {
   private assignedPort: number | null = null;
   private agentMessageCallback: AgentMessageCallback | null = null;
   private agentStatusChangeCallback: AgentStatusChangeCallback | null = null;
+  private agentProcessRestartCallback: AgentProcessRestartCallback | null = null;
   private outboundMessageAdapters: ReadonlyArray<
     Pick<MessageAdapter, "name" | "send" | "invokeCapability">
   > = [];
@@ -374,6 +377,14 @@ export class BrokerSocketServer {
    * its broker status. The broker uses idle transitions to kick maintenance so
    * backlog can be reassigned immediately.
    */
+  /**
+   * Register a callback for an agent that registers again under the same stable
+   * ID from a different process, e.g. after a crash and quick restart (#1102).
+   */
+  onAgentProcessRestart(cb: AgentProcessRestartCallback): void {
+    this.agentProcessRestartCallback = cb;
+  }
+
   onAgentStatusChange(cb: AgentStatusChangeCallback): void {
     this.agentStatusChangeCallback = cb;
   }
@@ -937,6 +948,7 @@ export class BrokerSocketServer {
         : rawMetadata;
     const metadata = worker ? workerMetadata(worker, reportedMetadata) : reportedMetadata;
 
+    const previousRegistration = stableId ? this.db.getAgentByStableId(stableId) : null;
     if (stableId) {
       const liveStableIdConflict = this.findLiveStableIdConflict(stableId, socket);
       if (liveStableIdConflict) {
@@ -1063,6 +1075,14 @@ export class BrokerSocketServer {
 
     this.disconnectDuplicateConnections(agent.id, socket);
     state.agentId = agent.id;
+    if (
+      previousRegistration?.id === agent.id &&
+      previousRegistration.pid > 0 &&
+      pid > 0 &&
+      previousRegistration.pid !== pid
+    ) {
+      this.agentProcessRestartCallback?.(agent.id);
+    }
 
     return rpcOk(req.id, {
       agentId: agent.id,
