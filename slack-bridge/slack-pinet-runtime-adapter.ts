@@ -143,6 +143,11 @@ export function createSlackPinetRuntimeAdapterFactory(
       ingressGuard: settings.ingressGuard,
       suggestedPrompts: settings.suggestedPrompts,
       agentDisplayIdentity: settings.agentDisplayIdentity === true,
+      getThreadOwnerIdentity: (threadTs: string) => {
+        const ownerId = broker.db.getThread(threadTs)?.ownerAgent;
+        const owner = ownerId ? broker.db.getAgentById(ownerId) : null;
+        return owner ? { name: owner.name, emoji: owner.emoji } : null;
+      },
       reactionCommands: settings.reactionCommands as ReactionCommandSettings | undefined,
       isKnownThread: (threadTs: string) =>
         shouldRouteKnownSlackThread(broker.db.getThread(threadTs)),

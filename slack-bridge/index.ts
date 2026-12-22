@@ -92,6 +92,12 @@ import {
   queueBrokerInboxIds,
   discardQueuedInboxMessages,
 } from "./broker-delivery.js";
+import {
+  discardQueuedSlackThreadMessages,
+  extractSlackStopRequest,
+  handleSlackStopRequest,
+  type SlackStopRequest,
+} from "./slack-stop.js";
 import { buildBrokerControlPlaneDashboardSnapshot } from "./broker/control-plane-dashboard.js";
 import { createPinetHomeTabs } from "./pinet-home-tabs.js";
 import { createPinetAgentStatus } from "./pinet-agent-status.js";
@@ -102,7 +108,10 @@ import { createPinetActivityFormatting } from "./pinet-activity-formatting.js";
 import { createPinetControlPlaneDashboard } from "./pinet-control-plane-dashboard.js";
 import { createPinetMaintenanceDelivery } from "./pinet-maintenance-delivery.js";
 import { createPinetRemoteControlAcks } from "./pinet-remote-control-acks.js";
-import { createPinetRemoteControl } from "./pinet-remote-control.js";
+import {
+  createPinetRemoteControl,
+  type PinetRuntimeControlContext,
+} from "./pinet-remote-control.js";
 import { createPinetMeshOps } from "./pinet-mesh-ops.js";
 import { consumePinetReadConfirmationReplies } from "./pinet-confirmation-replies.js";
 import { createAgentPromptGuidance } from "./agent-prompt-guidance.js";
@@ -909,6 +918,36 @@ export default function (pi: ExtensionAPI) {
     onSlashCommand: handleBrokerSlackSlashCommand,
   });
 
+  // agent-standards-ignore prefer-inline-single-use-helper: shared by the broker inbound path, the broker inbox sync and the follower poll.
+  // Slack Stop on one thread (#1102): interrupt this agent's run only if it is
+  // working on that thread, and cancel that thread's queued messages.
+  const handleSlackStop = (stop: SlackStopRequest, ctx: ExtensionContext): void => {
+    handleSlackStopRequest(stop, {
+      isRunWorkingOnThread: (threadTs) => slackThreadStatuses.isWorking(threadTs),
+      isIdle: () => ctx.isIdle?.() ?? true,
+      abort: () => {
+        const abort = (ctx as PinetRuntimeControlContext).abort;
+        if (typeof abort !== "function") throw new Error("abort is not available");
+        abort.call(ctx);
+      },
+      discardQueuedThreadMessages: (threadTs) => {
+        const discarded = discardQueuedSlackThreadMessages(inbox, threadTs);
+        if (discarded.brokerInboxIds.length > 0) {
+          if (getBrokerRole() === "follower") {
+            markFollowerInboxIdsDelivered(followerDeliveryState, discarded.brokerInboxIds);
+            void flushDeliveredFollowerAcks();
+          } else {
+            brokerRuntime.markDelivered(discarded.brokerInboxIds);
+          }
+        }
+        if (discarded.removed > 0) updateBadge();
+        return discarded.removed;
+      },
+      markThreadWorking: (channel, threadTs) => slackThreadStatuses.begin(channel, threadTs),
+      notify: (message, level) => ctx.ui.notify(message, level),
+    });
+  };
+
   const brokerRuntime = createBrokerRuntime({
     getSettings: () => settings,
     getAllowedUsers: () => allowedUsers,
@@ -996,6 +1035,15 @@ export default function (pi: ExtensionAPI) {
             return;
           }
 
+          // A Slack Stop on a thread the broker's own agent owns acts now and is
+          // never queued as a prompt (#1102).
+          const slackStop = extractSlackStopRequest(routedMessage);
+          if (slackStop) {
+            if (persisted) brokerRuntime.markDelivered([persisted.result.entry.id]);
+            handleSlackStop(slackStop, ctx);
+            return;
+          }
+
           inbox.push({
             channel: routedMessage.channel,
             threadTs: routedMessage.threadId,
@@ -1019,6 +1067,7 @@ export default function (pi: ExtensionAPI) {
     updateBadge,
     maybeDrainInboxIfIdle,
     deliverSteeringMessage,
+    handleSlackStop,
     requestRemoteControl,
     deferControlAck: deferBrokerControlAck,
     runRemoteControl,
@@ -1783,6 +1832,7 @@ export default function (pi: ExtensionAPI) {
     persistState,
     updateBadge,
     maybeDrainInboxIfIdle,
+    handleSlackStop,
     requestRemoteControl,
     deferControlAck: deferFollowerControlAck,
     runRemoteControl,

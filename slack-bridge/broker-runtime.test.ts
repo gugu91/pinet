@@ -13,6 +13,7 @@ import type { SlackActivityLogger } from "./activity-log.js";
 import type { MessageAdapter } from "./broker/types.js";
 import * as brokerModule from "./broker/index.js";
 import { BrokerClient } from "./broker/client.js";
+import { SlackAdapter } from "./broker/adapters/slack.js";
 
 function createDeps(overrides: Partial<BrokerRuntimeDeps> = {}): BrokerRuntimeDeps {
   return {
@@ -34,6 +35,7 @@ function createDeps(overrides: Partial<BrokerRuntimeDeps> = {}): BrokerRuntimeDe
     updateBadge: vi.fn(),
     maybeDrainInboxIfIdle: vi.fn(() => false),
     deliverSteeringMessage: vi.fn(() => true),
+    handleSlackStop: vi.fn(),
     requestRemoteControl: vi.fn(() => ({
       accepted: true,
       shouldStartNow: false,
@@ -220,6 +222,63 @@ describe("broker-runtime", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("ends a Slack session left working when its worker goes away mid-run (#1102)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pinet-broker-orphan-"));
+    const socketPath = path.join(root, "broker.sock");
+    const meshSecret = "test-mesh-secret";
+    const realStartBroker = brokerModule.startBroker;
+    let brokerDb: Awaited<ReturnType<typeof brokerModule.startBroker>>["db"] | null = null;
+    const startBroker = vi.spyOn(brokerModule, "startBroker").mockImplementation(async () => {
+      const broker = await realStartBroker({
+        dbPath: path.join(root, "broker.db"),
+        socketPath,
+        lockPath: path.join(root, "broker.lock"),
+        meshSecret,
+      });
+      brokerDb = broker.db;
+      return broker;
+    });
+    const slack = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    slack.connect = vi.fn(async () => undefined);
+    slack.disconnect = vi.fn(async () => undefined);
+    const endAgentSessions = vi.spyOn(slack, "endAgentSessions").mockResolvedValue();
+    const runtime = createBrokerRuntime(
+      createDeps({ createAdapterBindings: [() => ({ adapter: slack })] }),
+    );
+    const ctx = {
+      sessionManager: { getLeafId: () => "broker-self" },
+      ui: { notify: vi.fn() },
+    } as never as ExtensionContext;
+    const clients: BrokerClient[] = [];
+
+    try {
+      await runtime.connect(ctx);
+      const worker = new BrokerClient({ path: socketPath, meshSecret });
+      const other = new BrokerClient({ path: socketPath, meshSecret });
+      clients.push(worker, other);
+      await worker.connect();
+      await other.connect();
+      const { agentId } = await worker.register("Goose", "🪿", {}, "local:session:/tmp/goose");
+      await other.register("Other", "🦊", {}, "local:session:/tmp/other");
+      await worker.claimThread("100.1", "D1", "slack");
+
+      // The worker's process dies mid-run and its resumable window lapses.
+      worker.close();
+      await vi.waitFor(() => expect(brokerDb!.getAgentById(agentId)?.disconnectedAt).toBeTruthy());
+      brokerDb!.disconnectAgent(agentId, 0);
+      await other.updateStatus("idle"); // runs broker maintenance now
+
+      await vi.waitFor(() =>
+        expect(endAgentSessions).toHaveBeenCalledWith([{ channel: "D1", threadTs: "100.1" }]),
+      );
+    } finally {
+      for (const client of clients) client.close();
+      await runtime.disconnect();
+      startBroker.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it("clears transient Home tab observability state on disconnect", async () => {
     const runtime = createBrokerRuntime(createDeps());

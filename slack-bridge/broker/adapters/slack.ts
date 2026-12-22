@@ -83,6 +83,8 @@ export interface SlackAdapterConfig {
   suggestedPrompts?: { title: string; message: string }[];
   /** Post under each agent's emoji and name (needs chat:write.customize) (#1102). */
   agentDisplayIdentity?: boolean;
+  /** The agent that owns a thread, so its session shows that agent from the start (#1102). */
+  getThreadOwnerIdentity?: (threadTs: string) => { name: string; emoji: string } | null;
   reactionCommands?: ReactionCommandSettings;
   /** Check whether a thread_ts belongs to a known thread in the broker DB. */
   isKnownThread?: (threadTs: string) => boolean;
@@ -258,17 +260,12 @@ export class SlackAdapter implements MessageAdapter {
         ? (request.params.params as Record<string, unknown>)
         : {};
     const result = await this.callSlack(method, this.config.botToken, body);
-    if (
-      method === "agents.sessions.setStatus" &&
-      body.status !== "processing" &&
-      typeof body.channel_id === "string"
-    ) {
-      // A worker ended this session through the broker; stop the broker's own
-      // heartbeat so it does not set the session back to processing (#1102).
-      this.threadStatuses.forget(
-        body.channel_id,
-        typeof body.thread_ts === "string" ? body.thread_ts : body.channel_id,
-      );
+    if (method === "agents.sessions.setStatus" && typeof body.channel_id === "string") {
+      const threadTs = typeof body.thread_ts === "string" ? body.thread_ts : body.channel_id;
+      // Track the sessions workers set through the broker, so the broker can end
+      // them if the worker goes away mid-run, and forget the ones they end (#1102).
+      if (body.status === "processing") this.threadStatuses.track(body.channel_id, threadTs);
+      else this.threadStatuses.forget(body.channel_id, threadTs);
     }
     return {
       result,
@@ -353,7 +350,22 @@ export class SlackAdapter implements MessageAdapter {
       this.pendingEyes.delete(msg.threadId);
     }
 
-    void this.clearThreadStatus(msg.channel, msg.threadId);
+    // The session stays "working" across interim posts; the agent ends it when
+    // its run ends, or the broker does if the agent goes away (#1102).
+  }
+
+  /**
+   * End the agent sessions still marked working on these threads, for an agent
+   * the broker has given up on (exited, crashed or timed out mid-run) (#1102).
+   */
+  async endAgentSessions(
+    threads: ReadonlyArray<{ channel: string; threadTs: string }>,
+  ): Promise<void> {
+    await Promise.all(
+      threads
+        .filter((thread) => this.threadStatuses.isTracked(thread.channel, thread.threadTs))
+        .map((thread) => this.threadStatuses.clear(thread.channel, thread.threadTs)),
+    );
   }
 
   private buildSlackApiCapabilityEffects(
@@ -927,7 +939,15 @@ export class SlackAdapter implements MessageAdapter {
       }
     }
 
-    void this.threadStatuses.begin(channel, threadTs, DEFAULT_SLACK_THREAD_STATUS);
+    const owner = this.config.agentDisplayIdentity
+      ? this.config.getThreadOwnerIdentity?.(threadTs)
+      : null;
+    void this.threadStatuses.begin(
+      channel,
+      threadTs,
+      DEFAULT_SLACK_THREAD_STATUS,
+      owner ? buildSlackAgentIdentity(owner.name, owner.emoji) : undefined,
+    );
     void this.addReaction(channel, messageTs, "eyes");
     const pending = this.pendingEyes.get(threadTs) ?? [];
     pending.push({ channel, messageTs });
@@ -1085,10 +1105,6 @@ export class SlackAdapter implements MessageAdapter {
       cache: this.userNames,
       shouldUseResult: () => !this.shuttingDown,
     });
-  }
-
-  private async clearThreadStatus(channelId: string, threadTs: string): Promise<void> {
-    await this.threadStatuses.clear(channelId, threadTs);
   }
 
   private async setSuggestedPrompts(channelId: string, threadTs?: string): Promise<void> {
