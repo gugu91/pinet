@@ -15,6 +15,8 @@ export interface AgentEventRuntimeDeps extends SlackToolPolicyRuntimeDeps {
 
 export interface AgentEventRuntime {
   register: (pi: Pick<ExtensionAPI, "on">) => void;
+  isWorkingOnThread: SlackToolPolicyRuntime["isWorkingOnThread"];
+  holdSlackStopUntilRunStarts: SlackToolPolicyRuntime["holdSlackStopUntilRunStarts"];
 }
 
 export function createAgentEventRuntime(deps: AgentEventRuntimeDeps): AgentEventRuntime {
@@ -28,6 +30,7 @@ export function createAgentEventRuntime(deps: AgentEventRuntimeDeps): AgentEvent
     beginThreadStatus: deps.beginThreadStatus,
     updateThreadStatus: deps.updateThreadStatus,
     clearAllThreadStatuses: deps.clearAllThreadStatuses,
+    onHeldSlackStop: deps.onHeldSlackStop,
   });
 
   deps.setDeliverTrackedSlackFollowUpMessage(
@@ -45,5 +48,7 @@ export function createAgentEventRuntime(deps: AgentEventRuntimeDeps): AgentEvent
 
   return {
     register,
+    isWorkingOnThread: slackToolPolicyRuntime.isWorkingOnThread,
+    holdSlackStopUntilRunStarts: slackToolPolicyRuntime.holdSlackStopUntilRunStarts,
   };
 }

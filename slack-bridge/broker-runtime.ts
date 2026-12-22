@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { partitionSlackStopEntries, type SlackStopRequest } from "./slack-stop.js";
 import {
   type InboxMessage,
   type PinetControlCommand,
@@ -15,6 +16,7 @@ import {
   syncBrokerInboxEntries,
 } from "./helpers.js";
 import { startBroker, type Broker } from "./broker/index.js";
+import { SlackAdapter } from "./broker/adapters/slack.js";
 import type { BrokerDB } from "./broker/schema.js";
 import { readMeshSecret } from "./broker/auth.js";
 import { DEFAULT_HEARTBEAT_TIMEOUT_MS } from "./broker/socket-server.js";
@@ -100,6 +102,8 @@ export interface BrokerRuntimeDeps {
   updateBadge: () => void;
   maybeDrainInboxIfIdle: (ctx: ExtensionContext) => boolean;
   deliverSteeringMessage: (text: string, ctx: ExtensionContext) => boolean;
+  /** Act on a Slack Stop for one thread the broker's own agent owns (#1102). */
+  handleSlackStop: (stop: SlackStopRequest, ctx: ExtensionContext) => void;
   requestRemoteControl: (
     command: PinetControlCommand,
     ctx: ExtensionContext,
@@ -293,9 +297,29 @@ export function createBrokerRuntime(deps: BrokerRuntimeDeps): BrokerRuntime {
   function syncBrokerDbInbox(agentId: string, db: BrokerDB, ctx: ExtensionContext): void {
     db.recoverPendingTargetedBacklog(agentId);
 
-    const pending = db
+    const unseen = db
       .getInbox(agentId)
       .filter((item) => !isBrokerInboxIdTracked(deps.deliveryState, item.entry.id));
+    if (unseen.length === 0) {
+      return;
+    }
+
+    // Slack Stop is scoped to one thread and must never be replayed (#1102).
+    const slackStops = partitionSlackStopEntries(
+      unseen.map((item) => ({
+        inboxId: item.entry.id,
+        message: { threadId: item.message.threadId, metadata: item.message.metadata },
+        item,
+      })),
+    );
+    if (slackStops.stops.length > 0) {
+      db.markDelivered(
+        [...slackStops.stops, ...slackStops.cancelled].map((entry) => entry.inboxId),
+        agentId,
+      );
+      for (const { stop } of slackStops.stops) deps.handleSlackStop(stop, ctx);
+    }
+    const pending = slackStops.remaining.map((entry) => entry.item);
     if (pending.length === 0) {
       return;
     }
@@ -385,11 +409,44 @@ export function createBrokerRuntime(deps: BrokerRuntimeDeps): BrokerRuntime {
     deps.maybeDrainInboxIfIdle(ctx);
   }
 
+  /** End Slack sessions left "working" by an agent that went away mid-run (#1102). */
+  function endSlackAgentSessions(threads: Array<{ channel: string; threadTs: string }>): void {
+    if (threads.length === 0) return;
+    for (const adapter of activeRuntimeAdapters) {
+      if (adapter instanceof SlackAdapter) {
+        void adapter.endAgentSessions(threads).catch(() => undefined);
+      }
+    }
+  }
+
+  function slackThreadsOwnedBy(db: BrokerDB, agentId: string) {
+    return db
+      .getThreads(agentId)
+      .flatMap((thread) =>
+        thread.source === "slack" && thread.channel
+          ? [{ channel: thread.channel, threadTs: thread.threadId }]
+          : [],
+      );
+  }
+
   function runMaintenance(ctx: ExtensionContext): void {
     if (!activeBroker || !activeSelfId || brokerMaintenanceRunning) return;
 
     brokerMaintenanceRunning = true;
     try {
+      // The pass releases a reaped agent's threads, so note the threads of agents
+      // that may be reaped first, to end their Slack sessions afterwards (#1102).
+      const staleBefore = Date.now() - DEFAULT_HEARTBEAT_TIMEOUT_MS;
+      const threadsOfAgentsAtRisk = new Map(
+        activeBroker.db
+          .getAllAgents()
+          .filter(
+            (agent) =>
+              agent.id !== activeSelfId &&
+              (agent.disconnectedAt != null || Date.parse(agent.lastHeartbeat) <= staleBefore),
+          )
+          .map((agent) => [agent.id, slackThreadsOwnedBy(activeBroker!.db as BrokerDB, agent.id)]),
+      );
       const result = runBrokerMaintenancePass(activeBroker.db, {
         brokerAgentId: activeSelfId,
         staleAfterMs: DEFAULT_HEARTBEAT_TIMEOUT_MS,
@@ -399,6 +456,10 @@ export function createBrokerRuntime(deps: BrokerRuntimeDeps): BrokerRuntime {
         .map((agentId) => activeBroker?.db.getAgentById(agentId) ?? null)
         .filter((agent): agent is AgentInfo => agent !== null);
       const processReap = ghostReaper.reapGhosts(staleAgents);
+      const orphanedSessions = result.reapedAgentIds.flatMap(
+        (agentId) => threadsOfAgentsAtRisk.get(agentId) ?? [],
+      );
+      endSlackAgentSessions(orphanedSessions);
       if (processReap.signaledAgentIds.length > 0) {
         result.anomalies.push(
           `signaled ${processReap.signaledAgentIds.length} broker-managed ghost process${processReap.signaledAgentIds.length === 1 ? "" : "es"}`,
@@ -701,6 +762,11 @@ export function createBrokerRuntime(deps: BrokerRuntimeDeps): BrokerRuntime {
         broker.server.onAgentMessage((targetAgentId) => {
           if (targetAgentId !== brokerSelfId) return;
           syncBrokerDbInbox(brokerSelfId, broker.db as BrokerDB, ctx);
+        });
+        // A worker that crashed and came straight back under the same identity is
+        // never reaped, so end the sessions its old process left working (#1102).
+        broker.server.onAgentProcessRestart?.((restartedAgentId) => {
+          endSlackAgentSessions(slackThreadsOwnedBy(broker.db as BrokerDB, restartedAgentId));
         });
         broker.server.onAgentStatusChange((changedAgentId, status) => {
           if (status === "idle") {

@@ -164,5 +164,19 @@ traffic was diverted from the running broker.
   when the app DM's Messages tab opens. The #1100 guard only suppresses replies under
   `assistant_app_thread` roots, which agent_view no longer creates.
 - ~~Switch the app to `agent_view` (irreversible) after a sandbox test.~~ Done (#1143).
+- **Done (Stop fix, after the production demo):** two bugs found on the live app with a
+  real worker.
+  - Stop never reached a worker's run. `extractPinetControlCommand` only accepts control
+    from A2A threads or reaction interrupts, so the Stop interrupt (a Slack thread message)
+    fell through as ordinary mail. Slack Stop now has its own path (`slack-stop.ts`) in the
+    follower poll, the broker's inbox sync and the broker's own inbound routing. It aborts
+    the run only if that run is working on the stopped thread, cancels that thread's
+    queued messages, is acked at once (never replayed), and sets the session back to
+    working if the run cannot be interrupted.
+  - Status vanished after the first interim reply: the broker adapter cleared the session
+    on every post. It no longer does. The adapter tracks sessions workers set through it
+    and ends them when broker maintenance reaps a worker that went away mid-run, so a
+    crashed worker does not leave "working" up for the hour.
+  - A session begun on arrival shows the thread owner's identity, not "Pinet".
 - Per-agent display identity via `chat:write.customize` (`username`/`icon_emoji` on posts
   and session status).

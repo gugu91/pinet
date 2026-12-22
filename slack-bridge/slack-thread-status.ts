@@ -69,9 +69,28 @@ export class SlackThreadStatusManager {
 
   constructor(private readonly deps: SlackThreadStatusManagerDeps) {}
 
-  /** Mark a thread processing. The label is accepted for callers; Slack shows a fixed "Working…". */
-  async begin(channelId: string, threadTs: string, _status?: string): Promise<void> {
-    await this.markProcessing(channelId, threadTs);
+  /**
+   * Mark a thread processing. The label is accepted for callers; Slack shows a
+   * fixed "Working…". `identity` overrides the manager's own for this session.
+   */
+  async begin(
+    channelId: string,
+    threadTs: string,
+    _status?: string,
+    identity?: SlackAgentIdentity,
+  ): Promise<void> {
+    await this.markProcessing(channelId, threadTs, identity ? { identity } : {});
+  }
+
+  /** Record a session another caller marked processing, without calling Slack. */
+  track(channelId: string, threadTs: string): void {
+    const key = statusKey(channelId, threadTs);
+    this.processing.delete(key);
+    this.processing.set(key, { channelId, threadTs, sentAt: this.now() });
+  }
+
+  isTracked(channelId: string, threadTs: string): boolean {
+    return this.processing.has(statusKey(channelId, threadTs));
   }
 
   /** begin/clear for an explicit agent request: Slack errors reach the caller. */
@@ -95,6 +114,14 @@ export class SlackThreadStatusManager {
     await this.send(channelId, threadTs, "");
   }
 
+  /** True while this process has the thread's session marked processing. */
+  isWorking(threadTs: string): boolean {
+    for (const entry of this.processing.values()) {
+      if (entry.threadTs === threadTs) return true;
+    }
+    return false;
+  }
+
   /** Stop tracking a thread whose session another caller already ended. */
   forget(channelId: string, threadTs: string): void {
     this.processing.delete(statusKey(channelId, threadTs));
@@ -109,7 +136,7 @@ export class SlackThreadStatusManager {
   private async markProcessing(
     channelId: string,
     threadTs: string,
-    options: { throwOnError?: boolean } = {},
+    options: { throwOnError?: boolean; identity?: SlackAgentIdentity } = {},
   ): Promise<void> {
     const key = statusKey(channelId, threadTs);
     this.processing.delete(key);
@@ -131,10 +158,10 @@ export class SlackThreadStatusManager {
     channelId: string,
     threadTs: string,
     status: string,
-    options: { throwOnError?: boolean } = {},
+    options: { throwOnError?: boolean; identity?: SlackAgentIdentity } = {},
   ): Promise<void> {
     // Slack keeps the override across status changes, so only begin sends it.
-    const identity = status ? this.deps.getIdentity?.() : undefined;
+    const identity = status ? (options.identity ?? this.deps.getIdentity?.()) : undefined;
     try {
       await setSlackThreadStatus({
         slack: this.deps.slack,

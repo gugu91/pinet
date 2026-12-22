@@ -3998,13 +3998,12 @@ describe("SlackAdapter — Slack Code channels (#1102)", () => {
     ).toEqual({ relevant: false });
   });
 
-  it("posts code channel replies top-level and sets the channel session status", async () => {
+  it("posts code channel replies top-level and ends the channel session without thread_ts", async () => {
     const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
 
     await adapter.send({ threadId: "C_CODE", channel: "C_CODE", text: "done" });
-    await waitForAssertion(() =>
-      expect(calls.map((call) => call.method)).toContain("agents.sessions.setStatus"),
-    );
+    await statuses.clear("C_CODE", "C_CODE");
 
     const post = calls.find((call) => call.method === "chat.postMessage");
     expect(post?.body).not.toHaveProperty("thread_ts");
@@ -4217,6 +4216,29 @@ describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
     );
   });
 
+  it("starts a session for a fresh DM but not for a stale replay", async () => {
+    const adapter = new SlackAdapter({
+      botToken: "xoxb-test",
+      appToken: "xapp-test",
+      allowAllWorkspaceUsers: true,
+    });
+    adapter.onInbound(vi.fn());
+    const dm = (ts: string) =>
+      Reflect.apply(Reflect.get(adapter, "onMessage"), adapter, [
+        { type: "message", channel_type: "im", user: "U1", text: "hi", channel: "D1", ts },
+      ]);
+    const sessionThreads = () =>
+      calls
+        .filter((call) => call.method === "agents.sessions.setStatus")
+        .map((call) => call.body.thread_ts);
+
+    const staleTs = (Date.now() / 1000 - 60 * 60).toFixed(6); // the broker drops it
+    const freshTs = (Date.now() / 1000).toFixed(6);
+    await dm(staleTs);
+    await dm(freshTs);
+    await waitForAssertion(() => expect(sessionThreads()).toEqual([freshTs]));
+  });
+
   it("does not re-end a session a worker already ended through the broker", async () => {
     const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
     const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
@@ -4233,5 +4255,48 @@ describe("SlackAdapter — agent sessions and agent_view (#1102)", () => {
     await statuses.clearAll();
 
     expect(calls.filter((call) => call.method === "agents.sessions.setStatus")).toEqual([]);
+  });
+
+  it("keeps the session working across an agent's interim posts", async () => {
+    const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    const statuses = Reflect.get(adapter, "threadStatuses") as SlackThreadStatusManager;
+    await statuses.begin("D1", "9.1");
+    calls.length = 0;
+
+    await adapter.send({
+      threadId: "9.1",
+      channel: "D1",
+      text: "5 of 40 counted",
+      agentName: "Goose",
+    });
+
+    expect(calls.map((call) => call.method)).toEqual(["chat.postMessage"]);
+    expect(statuses.isTracked("D1", "9.1")).toBe(true);
+  });
+
+  it("ends the sessions a worker set through the broker when the worker goes away", async () => {
+    const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    const setStatus = (status: string) =>
+      adapter.invokeCapability({
+        capability: "api.call",
+        params: {
+          method: "agents.sessions.setStatus",
+          params: { channel_id: "D1", thread_ts: "9.2", status },
+        },
+      });
+    await setStatus("processing");
+    calls.length = 0;
+
+    await adapter.endAgentSessions([
+      { channel: "D1", threadTs: "9.2" },
+      { channel: "D1", threadTs: "9.3" }, // never marked working: left alone
+    ]);
+
+    expect(calls).toEqual([
+      {
+        method: "agents.sessions.setStatus",
+        body: { channel_id: "D1", thread_ts: "9.2", status: "active" },
+      },
+    ]);
   });
 });

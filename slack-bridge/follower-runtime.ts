@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { partitionSlackStopEntries, type SlackStopRequest } from "./slack-stop.js";
 import {
   type FollowerRuntimeDiagnostic,
   type FollowerThreadState,
@@ -76,6 +77,8 @@ export interface FollowerRuntimeDeps {
   persistState: () => void;
   updateBadge: () => void;
   maybeDrainInboxIfIdle: (ctx: ExtensionContext) => boolean;
+  /** Act on a Slack Stop for one thread this worker owns (#1102). */
+  handleSlackStop: (stop: SlackStopRequest, ctx: ExtensionContext) => void;
   requestRemoteControl: (
     command: PinetControlCommand,
     ctx: ExtensionContext,
@@ -263,9 +266,20 @@ export function createFollowerRuntime(deps: FollowerRuntimeDeps): FollowerRuntim
                 return;
               }
 
+              // Slack Stop is scoped to one thread: handle it before anything on that
+              // thread is queued, and ack it so it is never replayed (#1102).
+              const slackStops = partitionSlackStopEntries(newEntries);
+              if (slackStops.stops.length > 0) {
+                await client.ackMessages([
+                  ...slackStops.stops.map((entry) => entry.inboxId),
+                  ...slackStops.cancelled.map((entry) => entry.inboxId),
+                ]);
+                for (const { stop } of slackStops.stops) deps.handleSlackStop(stop, ctx);
+              }
+
               const controlEntries: Array<{ inboxId: number; command: PinetControlCommand }> = [];
               const remainingEntries: typeof newEntries = [];
-              for (const entry of newEntries) {
+              for (const entry of slackStops.remaining) {
                 const command = extractPinetControlCommand({
                   threadId: entry.message.threadId,
                   body: entry.message.body,

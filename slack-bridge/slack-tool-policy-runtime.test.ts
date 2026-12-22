@@ -206,8 +206,43 @@ describe("createSlackToolPolicyRuntime", () => {
       ["C200", "200.1", "Calling tool…"],
     ]);
 
+    // Slack Stop on either batched thread targets this run; other threads do not.
+    expect(runtime.isWorkingOnThread("200.1")).toBe(true);
+    expect(runtime.isWorkingOnThread("300.1")).toBe(false);
+
     await runtime.onAgentEnd();
     expect(clearAllThreadStatuses).toHaveBeenCalledTimes(1);
+    expect(runtime.isWorkingOnThread("100.1")).toBe(false);
+  });
+
+  it("applies a Slack Stop held between prompt delivery and turn start (#1102)", async () => {
+    const beginThreadStatus = vi.fn(async () => undefined);
+    const onHeldSlackStop = vi.fn();
+    const { deps } = createDeps({ beginThreadStatus, onHeldSlackStop });
+    const runtime = createSlackToolPolicyRuntime(deps);
+
+    expect(runtime.holdSlackStopUntilRunStarts("100.1")).toBe(false);
+    runtime.deliverTrackedSlackFollowUpMessage({
+      prompt: "stopped prompt",
+      messages: [{ channel: "C100", threadTs: "100.1" }],
+    });
+    expect(runtime.holdSlackStopUntilRunStarts("100.1")).toBe(true);
+    expect(runtime.holdSlackStopUntilRunStarts("200.1")).toBe(false);
+    // An older delivered prompt that never started does not hold Stops for its thread.
+    runtime.deliverTrackedSlackFollowUpMessage({
+      prompt: "newer prompt",
+      messages: [{ channel: "C300", threadTs: "300.1" }],
+    });
+    expect(runtime.holdSlackStopUntilRunStarts("300.1")).toBe(true);
+
+    await runtime.onInput({ source: "extension", text: "stopped prompt" });
+    await runtime.onTurnStart();
+
+    expect(onHeldSlackStop).toHaveBeenCalledWith("100.1");
+    expect(runtime.holdSlackStopUntilRunStarts("100.1")).toBe(false);
+    // The stopped run never shows "working" again.
+    expect(beginThreadStatus).not.toHaveBeenCalled();
+    expect(runtime.isWorkingOnThread("100.1")).toBe(true);
   });
 
   it("reports progress on a single Slack thread", async () => {

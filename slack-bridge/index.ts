@@ -92,6 +92,12 @@ import {
   queueBrokerInboxIds,
   discardQueuedInboxMessages,
 } from "./broker-delivery.js";
+import {
+  discardQueuedSlackThreadMessages,
+  extractSlackStopRequest,
+  handleSlackStopRequest,
+  type SlackStopRequest,
+} from "./slack-stop.js";
 import { buildBrokerControlPlaneDashboardSnapshot } from "./broker/control-plane-dashboard.js";
 import { createPinetHomeTabs } from "./pinet-home-tabs.js";
 import { createPinetAgentStatus } from "./pinet-agent-status.js";
@@ -102,7 +108,10 @@ import { createPinetActivityFormatting } from "./pinet-activity-formatting.js";
 import { createPinetControlPlaneDashboard } from "./pinet-control-plane-dashboard.js";
 import { createPinetMaintenanceDelivery } from "./pinet-maintenance-delivery.js";
 import { createPinetRemoteControlAcks } from "./pinet-remote-control-acks.js";
-import { createPinetRemoteControl } from "./pinet-remote-control.js";
+import {
+  createPinetRemoteControl,
+  type PinetRuntimeControlContext,
+} from "./pinet-remote-control.js";
 import { createPinetMeshOps } from "./pinet-mesh-ops.js";
 import { consumePinetReadConfirmationReplies } from "./pinet-confirmation-replies.js";
 import { createAgentPromptGuidance } from "./agent-prompt-guidance.js";
@@ -285,6 +294,9 @@ export default function (pi: ExtensionAPI) {
   // ─── Inbox queue ────────────────────────────────────
 
   const inbox: InboxMessage[] = [];
+  // The inbox messages the current run started from, so a Slack Stop on one
+  // thread can put the others back instead of losing them (#1102).
+  let runInboxMessages: InboxMessage[] = [];
   const brokerDeliveryState = createBrokerDeliveryState();
   let drainInboxPort: (() => void) | null = null;
   const sessionUiRuntime = createSessionUiRuntime({
@@ -313,8 +325,13 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(body);
     },
     isIdle: isIdleAndNotCompacting,
-    takeInboxMessages: (maxMessages) => inbox.splice(0, maxMessages ?? inbox.length),
+    // A drain only runs when idle, so each one starts a new run (#1102).
+    takeInboxMessages: (maxMessages) => {
+      runInboxMessages = inbox.splice(0, maxMessages ?? inbox.length);
+      return [...runInboxMessages];
+    },
     restoreInboxMessages: (messages) => {
+      runInboxMessages = [];
       inbox.unshift(...messages);
     },
     updateBadge,
@@ -602,6 +619,15 @@ export default function (pi: ExtensionAPI) {
     updateThreadStatus: (channel, threadTs, status) =>
       slackThreadStatuses.update(channel, threadTs, status),
     clearAllThreadStatuses: () => slackThreadStatuses.clearAll(),
+    onHeldSlackStop: (threadTs) => {
+      const ctx = sessionUiRuntime.getExtensionContext();
+      // The Stop already cancelled this thread's queue; messages since are new.
+      if (ctx) {
+        handleSlackStop({ threadTs, channel: threads.get(threadTs)?.channelId ?? null }, ctx, {
+          keepQueued: true,
+        });
+      }
+    },
     onCompletionAgentEnd: agentCompletionRuntime.onAgentEnd,
     setDeliverTrackedSlackFollowUpMessage: (deliver) => {
       deliverTrackedSlackFollowUpMessage = deliver;
@@ -909,6 +935,59 @@ export default function (pi: ExtensionAPI) {
     onSlashCommand: handleBrokerSlackSlashCommand,
   });
 
+  // agent-standards-ignore prefer-inline-single-use-helper: shared by the broker inbound path, the broker inbox sync and the follower poll.
+  // Slack Stop on one thread (#1102): interrupt this agent's run only if it is
+  // working on that thread, and cancel that thread's queued messages.
+  const handleSlackStop = (
+    stop: SlackStopRequest,
+    ctx: ExtensionContext,
+    options: { keepQueued?: boolean } = {},
+  ): void => {
+    handleSlackStopRequest(stop, {
+      isRunWorkingOnThread: (threadTs) =>
+        agentEventRuntime.isWorkingOnThread(threadTs) || slackThreadStatuses.isWorking(threadTs),
+      isIdle: () => ctx.isIdle?.() ?? true,
+      abort: () => {
+        const abort = (ctx as PinetRuntimeControlContext).abort;
+        if (typeof abort !== "function") throw new Error("abort is not available");
+        abort.call(ctx);
+      },
+      discardQueuedThreadMessages: (threadTs) => {
+        if (options.keepQueued) return 0;
+        const discarded = discardQueuedSlackThreadMessages(inbox, threadTs);
+        if (discarded.brokerInboxIds.length > 0) {
+          if (getBrokerRole() === "follower") {
+            markFollowerInboxIdsDelivered(followerDeliveryState, discarded.brokerInboxIds);
+            void flushDeliveredFollowerAcks();
+          } else {
+            brokerRuntime.markDelivered(discarded.brokerInboxIds);
+          }
+        }
+        if (discarded.removed > 0) updateBadge();
+        return discarded.removed;
+      },
+      markThreadWorking: (channel, threadTs) => slackThreadStatuses.begin(channel, threadTs),
+      requeueOtherThreadMessages: (stoppedThreadTs) => {
+        // These were already delivered, and the aborted run may have marked them
+        // read, so their rerun carries the text itself instead of a mail pointer.
+        const others = runInboxMessages
+          .filter((message) => message.threadTs !== stoppedThreadTs)
+          .map(({ brokerInboxId: _id, brokerInboxOrigin: _origin, rerunText, ...message }) => ({
+            ...message,
+            text: rerunText ?? message.text,
+          }));
+        runInboxMessages = [];
+        if (others.length > 0) {
+          inbox.unshift(...others);
+          updateBadge();
+        }
+        return others.length;
+      },
+      holdUntilRunStarts: (threadTs) => agentEventRuntime.holdSlackStopUntilRunStarts(threadTs),
+      notify: (message, level) => ctx.ui.notify(message, level),
+    });
+  };
+
   const brokerRuntime = createBrokerRuntime({
     getSettings: () => settings,
     getAllowedUsers: () => allowedUsers,
@@ -996,11 +1075,21 @@ export default function (pi: ExtensionAPI) {
             return;
           }
 
+          // A Slack Stop on a thread the broker's own agent owns acts now and is
+          // never queued as a prompt (#1102).
+          const slackStop = extractSlackStopRequest(routedMessage);
+          if (slackStop) {
+            if (persisted) brokerRuntime.markDelivered([persisted.result.entry.id]);
+            handleSlackStop(slackStop, ctx);
+            return;
+          }
+
           inbox.push({
             channel: routedMessage.channel,
             threadTs: routedMessage.threadId,
             userId: routedMessage.userId,
             text: persisted?.notificationText ?? routedMessage.text,
+            ...(persisted ? { rerunText: routedMessage.text } : {}),
             timestamp: routedMessage.timestamp,
             metadata: routedMessage.metadata ?? null,
             ...(persisted ? { brokerInboxId: persisted.result.entry.id } : {}),
@@ -1019,6 +1108,7 @@ export default function (pi: ExtensionAPI) {
     updateBadge,
     maybeDrainInboxIfIdle,
     deliverSteeringMessage,
+    handleSlackStop,
     requestRemoteControl,
     deferControlAck: deferBrokerControlAck,
     runRemoteControl,
@@ -1783,6 +1873,7 @@ export default function (pi: ExtensionAPI) {
     persistState,
     updateBadge,
     maybeDrainInboxIfIdle,
+    handleSlackStop,
     requestRemoteControl,
     deferControlAck: deferFollowerControlAck,
     runRemoteControl,
