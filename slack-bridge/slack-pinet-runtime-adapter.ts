@@ -132,7 +132,7 @@ export function isAuthorizedReactionThread(
 export function createSlackPinetRuntimeAdapterFactory(
   deps: SlackPinetRuntimeAdapterDeps,
 ): PinetRuntimeAdapterFactory {
-  return ({ broker, ctx }) => {
+  return ({ broker, ctx, selfId }) => {
     const settings = deps.getSettings();
     const allowedUsers = deps.getAllowedUsers();
     const adapter = new SlackAdapter({
@@ -157,6 +157,16 @@ export function createSlackPinetRuntimeAdapterFactory(
       },
       isReactionThreadAuthorized: (threadTs: string, channelId: string) =>
         isAuthorizedReactionThread(broker, threadTs, channelId),
+      isKnownAgentSessionThread: (threadTs: string, channelId: string) => {
+        const thread = broker.db.getThread(threadTs);
+        return !!thread && thread.source === "slack" && thread.channel === channelId;
+      },
+      // An unowned thread routes to the broker, so its run is the broker's.
+      isThreadRunPossiblyActive: (threadTs: string, channelId: string) => {
+        const thread = broker.db.getThread(threadTs);
+        if (!thread || thread.source !== "slack" || thread.channel !== channelId) return false;
+        return broker.db.getAgentById(thread.ownerAgent ?? selfId)?.status === "working";
+      },
       isPinetOwnedThread: (threadTs: string, channelId: string) => {
         const thread = broker.db.getThread(threadTs);
         if (!thread || thread.source !== "slack" || thread.channel !== channelId) return false;

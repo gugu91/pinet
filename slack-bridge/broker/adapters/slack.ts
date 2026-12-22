@@ -112,6 +112,15 @@ export interface SlackAdapterConfig {
    * Slack messages (#812).
    */
   isReactionThreadAuthorized?: (threadTs: string, channelId: string) => boolean;
+  /**
+   * Whether Pinet has received work in this Slack thread, owned or not. Slack
+   * only sends `agent_session_stopped` for sessions this app set, so a Stop
+   * from an allowed user on a thread Pinet knows is a real Stop for Pinet's
+   * work, even before any agent claimed the thread (#1102).
+   */
+  isKnownAgentSessionThread?: (threadTs: string, channelId: string) => boolean;
+  /** Whether an agent may still be working on this thread, to restore its status after a rejected Stop. */
+  isThreadRunPossiblyActive?: (threadTs: string, channelId: string) => boolean;
   /** Check whether a known Slack thread is Pinet-owned for mixed-participant mention gating. */
   isPinetOwnedThread?: (threadTs: string, channelId: string) => boolean;
   /** Best-effort callback for Home tab opens. */
@@ -692,12 +701,42 @@ export class SlackAdapter implements MessageAdapter {
    */
   private async onAgentSessionStopped(event: AgentSessionStoppedEvent): Promise<void> {
     if (this.shuttingDown) return;
-    if (!isSlackUserAllowed(this.allowlist, event.userId)) return;
-
     const threadKey = agentSessionStoppedThreadKey(event);
-    if (
-      !this.isReactionThreadAuthorized(threadKey, event.channel, this.getCachedThread(threadKey))
-    ) {
+    const rejectStop = async (reason: string): Promise<void> => {
+      // Slack shows "Stopping…" until the app sets the session again, so a
+      // rejected Stop must answer it: back to working if a run may still be
+      // going, otherwise ended (#1102).
+      reportDiagnostic(
+        "warning",
+        `[slack-bridge] Slack Stop ignored in ${event.channel}/${threadKey}: ${reason}`,
+      );
+      let stillWorking = false;
+      try {
+        stillWorking = this.config.isThreadRunPossiblyActive?.(threadKey, event.channel) ?? false;
+      } catch {
+        stillWorking = false;
+      }
+      await (stillWorking
+        ? this.threadStatuses.begin(event.channel, threadKey, DEFAULT_SLACK_THREAD_STATUS)
+        : this.threadStatuses.clear(event.channel, threadKey));
+    };
+
+    if (!isSlackUserAllowed(this.allowlist, event.userId)) {
+      await rejectStop(`user ${event.userId} may not use Pinet`);
+      return;
+    }
+
+    const cachedThread = this.getCachedThread(threadKey);
+    let knownThread = false;
+    try {
+      knownThread =
+        (!cachedThread || cachedThread.channelId === event.channel) &&
+        (this.config.isKnownAgentSessionThread?.(threadKey, event.channel) ?? false);
+    } catch {
+      knownThread = false;
+    }
+    if (!knownThread && !this.isReactionThreadAuthorized(threadKey, event.channel, cachedThread)) {
+      await rejectStop("Pinet has no work in this thread");
       return;
     }
 

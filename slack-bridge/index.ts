@@ -943,7 +943,7 @@ export default function (pi: ExtensionAPI) {
     ctx: ExtensionContext,
     options: { keepQueued?: boolean } = {},
   ): void => {
-    handleSlackStopRequest(stop, {
+    const outcome = handleSlackStopRequest(stop, {
       isRunWorkingOnThread: (threadTs) =>
         agentEventRuntime.isWorkingOnThread(threadTs) || slackThreadStatuses.isWorking(threadTs),
       isIdle: () => ctx.isIdle?.() ?? true,
@@ -986,6 +986,13 @@ export default function (pi: ExtensionAPI) {
       holdUntilRunStarts: (threadTs) => agentEventRuntime.holdSlackStopUntilRunStarts(threadTs),
       notify: (message, level) => ctx.ui.notify(message, level),
     });
+    if (outcome === "not_running" || outcome === "cancelled_queued") {
+      // The adapter already ended the session; record that no run was stopped.
+      reportDiagnostic(
+        "info",
+        `[slack-bridge] Slack Stop in ${stop.threadTs}: ${outcome === "not_running" ? "no run here was working on it" : "cancelled its queued messages"}.`,
+      );
+    }
   };
 
   const brokerRuntime = createBrokerRuntime({

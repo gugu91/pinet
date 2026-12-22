@@ -16,6 +16,7 @@ export interface SlackStopRequest {
 
 export interface SlackStopMessage {
   threadId?: string;
+  channel?: string;
   metadata?: PinetControlMetadata | null;
 }
 
@@ -33,7 +34,10 @@ export function extractSlackStopRequest(message: SlackStopMessage): SlackStopReq
   if (!threadTs || threadTs.startsWith("a2a:")) return null;
   return {
     threadTs,
-    channel: typeof metadata.channel === "string" && metadata.channel ? metadata.channel : null,
+    channel:
+      typeof metadata.channel === "string" && metadata.channel
+        ? metadata.channel
+        : message.channel || null,
   };
 }
 
