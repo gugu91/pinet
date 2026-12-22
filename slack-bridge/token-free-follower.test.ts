@@ -502,4 +502,7 @@ it("re-runs the other thread's work when Slack Stop aborts a two-thread batch (#
   const rerun = String(vi.mocked(pi.sendUserMessage).mock.calls[1]![0]);
   expect(rerun).toContain("[thread 200.1]");
   expect(rerun).not.toContain("[thread 100.1]");
+  // The aborted run may already have read this mail, so the rerun carries the text.
+  expect(rerun).toContain("summarise the README");
+  expect(rerun).not.toContain("inbox_id=");
 }, 40_000);

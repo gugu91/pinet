@@ -174,7 +174,9 @@ export function createSlackToolPolicyRuntime(
   function holdSlackStopUntilRunStarts(threadTs: string): boolean {
     const covers = (turn: PendingSlackToolPolicyTurn | null) =>
       turn?.threads.some((thread) => thread.threadTs === threadTs) ?? false;
-    if (!covers(nextSlackToolPolicyTurn) && !pendingSlackToolPolicyTurns.some(covers)) {
+    // Only the prompt about to start: an older unmatched entry would otherwise
+    // hold a Stop for a later, unrelated run on the thread.
+    if (!covers(nextSlackToolPolicyTurn) && !covers(pendingSlackToolPolicyTurns.at(-1) ?? null)) {
       return false;
     }
     heldSlackStops.set(threadTs, (deps.now ?? Date.now)());

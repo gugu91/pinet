@@ -621,8 +621,12 @@ export default function (pi: ExtensionAPI) {
     clearAllThreadStatuses: () => slackThreadStatuses.clearAll(),
     onHeldSlackStop: (threadTs) => {
       const ctx = sessionUiRuntime.getExtensionContext();
-      if (ctx)
-        handleSlackStop({ threadTs, channel: threads.get(threadTs)?.channelId ?? null }, ctx);
+      // The Stop already cancelled this thread's queue; messages since are new.
+      if (ctx) {
+        handleSlackStop({ threadTs, channel: threads.get(threadTs)?.channelId ?? null }, ctx, {
+          keepQueued: true,
+        });
+      }
     },
     onCompletionAgentEnd: agentCompletionRuntime.onAgentEnd,
     setDeliverTrackedSlackFollowUpMessage: (deliver) => {
@@ -934,7 +938,11 @@ export default function (pi: ExtensionAPI) {
   // agent-standards-ignore prefer-inline-single-use-helper: shared by the broker inbound path, the broker inbox sync and the follower poll.
   // Slack Stop on one thread (#1102): interrupt this agent's run only if it is
   // working on that thread, and cancel that thread's queued messages.
-  const handleSlackStop = (stop: SlackStopRequest, ctx: ExtensionContext): void => {
+  const handleSlackStop = (
+    stop: SlackStopRequest,
+    ctx: ExtensionContext,
+    options: { keepQueued?: boolean } = {},
+  ): void => {
     handleSlackStopRequest(stop, {
       isRunWorkingOnThread: (threadTs) =>
         agentEventRuntime.isWorkingOnThread(threadTs) || slackThreadStatuses.isWorking(threadTs),
@@ -945,6 +953,7 @@ export default function (pi: ExtensionAPI) {
         abort.call(ctx);
       },
       discardQueuedThreadMessages: (threadTs) => {
+        if (options.keepQueued) return 0;
         const discarded = discardQueuedSlackThreadMessages(inbox, threadTs);
         if (discarded.brokerInboxIds.length > 0) {
           if (getBrokerRole() === "follower") {
@@ -959,7 +968,14 @@ export default function (pi: ExtensionAPI) {
       },
       markThreadWorking: (channel, threadTs) => slackThreadStatuses.begin(channel, threadTs),
       requeueOtherThreadMessages: (stoppedThreadTs) => {
-        const others = runInboxMessages.filter((message) => message.threadTs !== stoppedThreadTs);
+        // These were already delivered, and the aborted run may have marked them
+        // read, so their rerun carries the text itself instead of a mail pointer.
+        const others = runInboxMessages
+          .filter((message) => message.threadTs !== stoppedThreadTs)
+          .map(({ brokerInboxId: _id, brokerInboxOrigin: _origin, rerunText, ...message }) => ({
+            ...message,
+            text: rerunText ?? message.text,
+          }));
         runInboxMessages = [];
         if (others.length > 0) {
           inbox.unshift(...others);
@@ -1073,6 +1089,7 @@ export default function (pi: ExtensionAPI) {
             threadTs: routedMessage.threadId,
             userId: routedMessage.userId,
             text: persisted?.notificationText ?? routedMessage.text,
+            ...(persisted ? { rerunText: routedMessage.text } : {}),
             timestamp: routedMessage.timestamp,
             metadata: routedMessage.metadata ?? null,
             ...(persisted ? { brokerInboxId: persisted.result.entry.id } : {}),

@@ -253,6 +253,8 @@ export interface InboxMessage {
   isChannelMention?: boolean;
   brokerInboxId?: number;
   brokerInboxOrigin?: "subtree";
+  /** The message body when `text` is only a mail pointer, for a rerun after Slack Stop (#1102). */
+  rerunText?: string;
   metadata?: InboxMessageMetadata | null;
   scope?: RuntimeScopeCarrier | null;
 }
