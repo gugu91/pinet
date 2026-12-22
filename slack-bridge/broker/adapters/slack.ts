@@ -710,11 +710,18 @@ export class SlackAdapter implements MessageAdapter {
         "warning",
         `[slack-bridge] Slack Stop ignored in ${event.channel}/${threadKey}: ${reason}`,
       );
-      let stillWorking = false;
-      try {
-        stillWorking = this.config.isThreadRunPossiblyActive?.(threadKey, event.channel) ?? false;
-      } catch {
-        stillWorking = false;
+      // Only a session this adapter still tracks as processing on this thread
+      // counts as a run that may still be going; its run end clears it.
+      let stillWorking = this.threadStatuses.isTracked(event.channel, threadKey);
+      if (stillWorking) {
+        try {
+          stillWorking = this.config.isThreadRunPossiblyActive?.(threadKey, event.channel) ?? true;
+        } catch (error) {
+          reportDiagnostic(
+            "warning",
+            `[slack-bridge] Slack Stop: run check failed for ${threadKey}: ${String(error)}`,
+          );
+        }
       }
       await (stillWorking
         ? this.threadStatuses.begin(event.channel, threadKey, DEFAULT_SLACK_THREAD_STATUS)
@@ -727,13 +734,24 @@ export class SlackAdapter implements MessageAdapter {
     }
 
     const cachedThread = this.getCachedThread(threadKey);
+    // Known: a thread Pinet admitted in this channel, from the DB, from this
+    // adapter's cache (set only after admission), or a session it is running.
+    // The cache and session cover a new thread before the broker records it.
     let knownThread = false;
-    try {
+    if (!cachedThread || cachedThread.channelId === event.channel) {
       knownThread =
-        (!cachedThread || cachedThread.channelId === event.channel) &&
-        (this.config.isKnownAgentSessionThread?.(threadKey, event.channel) ?? false);
-    } catch {
-      knownThread = false;
+        cachedThread?.channelId === event.channel ||
+        this.threadStatuses.isTracked(event.channel, threadKey);
+      if (!knownThread) {
+        try {
+          knownThread = this.config.isKnownAgentSessionThread?.(threadKey, event.channel) ?? false;
+        } catch (error) {
+          reportDiagnostic(
+            "warning",
+            `[slack-bridge] Slack Stop: thread check failed for ${threadKey}: ${String(error)}`,
+          );
+        }
+      }
     }
     if (!knownThread && !this.isReactionThreadAuthorized(threadKey, event.channel, cachedThread)) {
       await rejectStop("Pinet has no work in this thread");

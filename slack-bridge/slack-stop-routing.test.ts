@@ -105,7 +105,9 @@ async function setup() {
       }),
     ]);
   };
-  return { broker, router, self, worker, inbound, statusCalls, pressStop };
+  const beginSession = (channel: string, threadTs: string) =>
+    Reflect.get(adapter, "threadStatuses").begin(channel, threadTs);
+  return { broker, router, self, worker, inbound, statusCalls, pressStop, beginSession };
 }
 
 describe("Slack Stop routing from the real agent_session_stopped event (#1102)", () => {
@@ -148,10 +150,12 @@ describe("Slack Stop routing from the real agent_session_stopped event (#1102)",
   });
 
   it("answers a rejected Stop so Slack never stays on Stopping…", async () => {
-    const { broker, self, worker, inbound, statusCalls, pressStop } = await setup();
+    const { broker, self, worker, inbound, statusCalls, pressStop, beginSession } = await setup();
     broker.db.createThread("104.1", "slack", "D1", worker.id);
     broker.db.updateAgentStatus(worker.id, "working");
     broker.db.updateAgentStatus(self.id, "idle");
+    await beginSession("D1", "104.1"); // the worker's run is under way
+    statusCalls.length = 0;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     // Not allowed to use Pinet: the run goes on, so the session goes back to working.
@@ -169,5 +173,26 @@ describe("Slack Stop routing from the real agent_session_stopped event (#1102)",
     ]);
     expect(warn).toHaveBeenCalledTimes(3);
     expect(warn.mock.calls[0]![0]).toContain("may not use Pinet");
+  });
+
+  it("accepts Stop on a new thread before the broker has recorded it", async () => {
+    const { inbound, pressStop, beginSession } = await setup();
+    // The adapter started the session on arrival; the thread row isn't written yet.
+    await beginSession("D1", "105.1");
+
+    await pressStop("D1", "105.1");
+
+    expect(inbound.map((message) => message.threadId)).toEqual(["105.1"]);
+  });
+
+  it("ends, not restores, a rejected Stop's session when no run on that thread is tracked", async () => {
+    const { broker, self, statusCalls, pressStop } = await setup();
+    broker.db.createThread("106.1", "slack", "D1", null);
+    broker.db.updateAgentStatus(self.id, "working"); // busy, but on another thread
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await pressStop("D1", "106.1", "U_STRANGER");
+
+    expect(statusCalls).toEqual([{ channel_id: "D1", thread_ts: "106.1", status: "active" }]);
   });
 });
